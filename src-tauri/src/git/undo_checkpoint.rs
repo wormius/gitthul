@@ -1640,6 +1640,50 @@ impl Checkpoint {
         recovery_store::sync_directory(&target.directory)?;
         Ok(())
     }
+
+    pub(super) fn restore_blocked_checkout(
+        repository: &Path,
+        before: &Self,
+        after: &Self,
+        stash: Option<&str>,
+    ) -> Result<(), UndoError> {
+        const STASH_REF: &str = "refs/stash";
+        let Some(stash) = stash else {
+            // A successful no-op stash should not have anything to undo.
+            return if before.same(after) {
+                Ok(())
+            } else {
+                Err(UndoError::Stale)
+            };
+        };
+        if !before
+            .refs
+            .iter()
+            .filter(|(name, _)| name.as_str() != STASH_REF)
+            .eq(after
+                .refs
+                .iter()
+                .filter(|(name, _)| name.as_str() != STASH_REF))
+        {
+            return Err(UndoError::Stale);
+        }
+        if after.refs.get(STASH_REF) != Some(&Reference::Direct(stash.to_owned())) {
+            return Err(UndoError::Stale);
+        }
+        // Do not roll back edits made outside the paths saved by this stash.
+        let base = format!("{stash}^1");
+        let mut saved_paths = changed_paths(repository, &base, stash)?;
+        saved_paths.extend(changed_paths(repository, &base, &format!("{stash}^2"))?);
+        for name in before.files.keys().chain(after.files.keys()) {
+            if !saved_paths.contains(name) {
+                match (before.files.get(name), after.files.get(name)) {
+                    (Some(original), Some(current)) if same_image(original, current) => {}
+                    _ => return Err(UndoError::Stale),
+                }
+            }
+        }
+        Self::apply(repository, after, before)
+    }
 }
 fn restore_head(
     repository: &Path,

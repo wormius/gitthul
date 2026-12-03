@@ -104,6 +104,7 @@ pub enum WriteRefError {
     TagIdentityMissing,
     DirtyTree(usize),
     CheckoutBlocked,
+    AutoStashBlocked { stash: Option<String> },
     RestoreFailed { output: String, count: usize },
     Stale,
     CurrentBranch,
@@ -365,14 +366,27 @@ fn checkout_inner(
         return Err(WriteRefError::DirtyTree(dirty));
     }
 
-    let stash_before = command_text(repository, &["rev-parse", "--verify", "refs/stash"]);
     let stashed = if dirty > 0 {
+        let stash_before = optional_ref_text(repository, "refs/stash")?;
         let output = command(repository, &["stash", "push", "--quiet"])?;
         if !output.status.success() {
             return Err(WriteRefError::Diagnostic(output.diagnostic));
         }
-        command_text(repository, &["rev-parse", "--verify", "refs/stash"])
-            .filter(|after| Some(after) != stash_before.as_ref())
+        let stashed = optional_ref_text(repository, "refs/stash")?
+            .filter(|after| Some(after) != stash_before.as_ref());
+        // Git may succeed at stashing while attributes or filters make a
+        // tracked file appear modified immediately after the internal reset.
+        // Don't switch or try another stash merge on that worktree.
+        let still_dirty = status::has_tracked_checkout_changes(repository).map_err(|error| {
+            WriteRefError::Diagnostic(Diagnostic::new(
+                "checkout.verifyAutoStash",
+                format!("{error:?}"),
+            ))
+        })?;
+        if still_dirty {
+            return Err(WriteRefError::AutoStashBlocked { stash: stashed });
+        }
+        stashed
     } else {
         None
     };

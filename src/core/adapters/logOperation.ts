@@ -60,7 +60,9 @@ function condition(code: string): string {
     'push.rejected': 'el remoto rechazó la publicación',
     'repo.locked': 'otra operación mantiene bloqueado el repositorio',
     'undo.snapshotUnavailable': 'no se pudo preparar la copia de recuperación',
-    'checkout.restoreFailed': 'no se pudieron restaurar los cambios después del checkout',
+    'checkout.autoStashBlocked': 'el auto-stash dejó cambios pendientes en archivos rastreados',
+    'checkout.restoreFailed':
+      'falló la restauración del auto-stash durante el cambio de referencia',
     'stash.autoConflict':
       'la rama se actualizó, pero la reaplicación del auto-stash dejó conflictos',
     'branch.checkoutBlocked':

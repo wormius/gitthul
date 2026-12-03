@@ -44,6 +44,7 @@ export type GitErrorParams = {
   /** Hard se detiene antes de borrar archivos que Git todavía no sigue. */
   'reset.untrackedCollision': { sha: string; count: number };
   'checkout.dirtyTree': { branch: string; count: number };
+  'checkout.autoStashBlocked': { branch: string };
   'checkout.restoreFailed': { branch: string; count: number };
   /** Git protected local changes while creating a branch with checkout enabled. */
   'branch.checkoutBlocked': { branch: string };
@@ -232,6 +233,7 @@ export const GIT_ERRORS: { [C in GitErrorCode]: GitErrorEntry<C> } = {
     params: ['branch', 'count'],
     fixes: ['stashAndSwitch', 'discardChanges'],
   },
+  'checkout.autoStashBlocked': { params: ['branch'], fixes: ['retry'] },
   'checkout.restoreFailed': { params: ['branch', 'count'], fixes: ['openResolve', 'retry'] },
   'branch.checkoutBlocked': { params: ['branch'], fixes: ['retry'] },
   'branch.exists': { params: ['branch'], fixes: ['checkoutBranch', 'chooseAnotherName'] },

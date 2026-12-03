@@ -2063,46 +2063,51 @@ describe('WorkingView', () => {
     expect(within(history).getByText(message)).toBeVisible();
   });
 
-  it('el aviso de checkout bloqueado explica la colisión sin afirmar que se creó una rama', async () => {
-    const user = userEvent.setup();
-    const git = createMockGitPort({ latency: NO_LATENCY });
-    const ports = { ...makePorts(), git };
-    const before = {
-      refs: await git.readRefs('gitthul'),
-      status: await git.readStatus('gitthul'),
-      undo: await git.readUndoStack('gitthul'),
-    };
-    git.failNext(
-      'checkout',
-      new GitOperationError(
-        'branch.checkoutBlocked',
-        { branch: 'dev' },
-        {
-          output:
-            'error: The following untracked working tree files would be overwritten by checkout:',
-        },
-      ),
-    );
-    const checkout = vi.spyOn(git, 'checkout');
-    renderApp(ports);
-    await openRepo(user, GITTHUL_PATH);
-    const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
-    const locals = within(panel).getByRole('group', { name: 'Ramas locales' });
-    fireEvent.contextMenu(within(locals).getByText('dev'));
-    await user.click(await screen.findByRole('menuitem', { name: 'Cambiar a dev' }));
+  it.each([
+    {
+      code: 'branch.checkoutBlocked',
+      output: 'error: The following untracked working tree files would be overwritten by checkout:',
+      message: 'Cambiar a dev sobrescribiría archivos locales. Crea un stash o haz commit primero',
+    },
+    {
+      code: 'checkout.autoStashBlocked',
+      output: 'The working tree still has tracked changes after auto-stash',
+      message: 'Cambio a dev detenido por cambios pendientes tras el auto-stash',
+    },
+  ] as const)(
+    '$code explica el bloqueo del cambio de rama y mantiene disponible el grafo',
+    async ({ code, output, message }) => {
+      const user = userEvent.setup();
+      const git = createMockGitPort({ latency: NO_LATENCY });
+      const ports = { ...makePorts(), git };
+      const before = {
+        refs: await git.readRefs('gitthul'),
+        status: await git.readStatus('gitthul'),
+        undo: await git.readUndoStack('gitthul'),
+      };
+      git.failNext('checkout', new GitOperationError(code, { branch: 'dev' }, { output }));
+      const checkout = vi.spyOn(git, 'checkout');
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
+      const locals = within(panel).getByRole('group', { name: 'Ramas locales' });
+      await user.dblClick(within(locals).getByText('dev'));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Cambiar a dev sobrescribiría archivos locales. Crea un stash o haz commit primero',
-    );
-    expect(checkout).toHaveBeenCalledWith(
-      'gitthul',
-      { kind: 'branch', name: 'dev' },
-      { autoStash: true },
-    );
-    expect(await git.readRefs('gitthul')).toEqual(before.refs);
-    expect(await git.readStatus('gitthul')).toEqual(before.status);
-    expect(await git.readUndoStack('gitthul')).toEqual(before.undo);
-  });
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(checkout).toHaveBeenCalledWith(
+        'gitthul',
+        { kind: 'branch', name: 'dev' },
+        { autoStash: true },
+      );
+      expect(await git.readRefs('gitthul')).toEqual(before.refs);
+      expect(await git.readStatus('gitthul')).toEqual(before.status);
+      expect(await git.readUndoStack('gitthul')).toEqual(before.undo);
+      expect(
+        screen.getByRole('grid', { name: 'Commits de gitthul' }).closest('[inert]'),
+      ).toBeNull();
+      expect(screen.queryByRole('region', { name: 'En conflicto' })).not.toBeInTheDocument();
+    },
+  );
 
   it('renombra una rama y recorre el cambio por Deshacer y Rehacer', async () => {
     const user = userEvent.setup();
@@ -3315,6 +3320,9 @@ describe('WorkingView', () => {
         await waitFor(() =>
           expect(screen.getByRole('button', { name: 'Terminar restauración' })).toBeEnabled(),
         );
+        expect(
+          screen.queryByRole('button', { name: 'Marcar todo como resuelto' }),
+        ).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Terminar restauración' }));
         await waitFor(() => expect(finish).toHaveBeenCalledOnce());
       }

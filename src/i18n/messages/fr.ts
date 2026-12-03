@@ -1776,10 +1776,14 @@ export const fr: Messages = {
     'Passer à {branch} écraserait des modifications en attente de commit dans {count} fichiers',
   'error.checkout.dirtyTree.cause':
     'Ces fichiers contiennent des modifications en attente de commit qui seraient perdues en passant à {branch}.',
+  'error.checkout.autoStashBlocked.title':
+    'Basculement vers {branch} interrompu car des modifications subsistaient après le stash automatique',
+  'error.checkout.autoStashBlocked.cause':
+    'Git détectait encore des modifications dans des fichiers suivis après le stash automatique. GitThul a rétabli l’état qui précédait la tentative de basculement.',
   'error.checkout.restoreFailed.title':
-    'Les modifications n’ont pas pu être restaurées sur {branch}',
+    'Échec de la restauration du stash automatique lors de la tentative de basculement vers {branch}',
   'error.checkout.restoreFailed.cause':
-    'La branche a changé, mais le stash automatique a été conservé comme sauvegarde car sa restauration a provoqué des conflits.',
+    'Git a rencontré un problème en restaurant les modifications mises de côté. Le diagnostic indique à quelle étape le problème est survenu.',
   'error.branch.exists.title': 'Une branche nommée {branch} existe déjà',
   'error.branch.exists.cause': 'Deux branches ne peuvent pas partager un nom dans le même dépôt.',
   'error.branch.checkoutBlocked.title':

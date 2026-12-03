@@ -2438,6 +2438,7 @@ fn map_create_branch_error(error: ref_write::WriteRefError, branch: &str) -> Git
         ref_write::WriteRefError::InvalidTagName
         | ref_write::WriteRefError::TagIdentityMissing
         | ref_write::WriteRefError::DirtyTree(_)
+        | ref_write::WriteRefError::AutoStashBlocked { .. }
         | ref_write::WriteRefError::RestoreFailed { .. }
         | ref_write::WriteRefError::Stale
         | ref_write::WriteRefError::CurrentBranch
@@ -2596,6 +2597,7 @@ fn map_create_tag_error(error: ref_write::WriteRefError, tag: &str) -> GitComman
         ref_write::WriteRefError::InvalidBranchName
         | ref_write::WriteRefError::DirtyTree(_)
         | ref_write::WriteRefError::CheckoutBlocked
+        | ref_write::WriteRefError::AutoStashBlocked { .. }
         | ref_write::WriteRefError::RestoreFailed { .. }
         | ref_write::WriteRefError::Stale
         | ref_write::WriteRefError::CurrentBranch
@@ -2640,33 +2642,15 @@ pub async fn git_checkout(
                     // El árbol cambió fuera de GitThul entre la selección de la
                     // estrategia y la escritura. Aún no se ha mutado nada: toma
                     // ahora el checkpoint fuerte y reintenta con auto-stash.
-                    let checkpoint =
-                        undo_checkpoint::Checkpoint::capture_checkout(&repository, &target)
-                            .map_err(|error| {
-                                ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("No se pudo crear el punto de recuperación: {error:?}")))
-                                })?;
-                    checkpoint.recovery_set_label("undo.checkoutState").map_err(|_| {
-                        ref_write::WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
-                    })?;
-                    let result = ref_write::checkout(&repository, &target, &options);
-                    let after = undo_checkpoint::Checkpoint::after(&repository, &checkpoint)
-                        .map_err(|error| {
-                            ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("La copia previa permanece en el almacén de recuperación de GitThul: {error:?}")))
-                            })?;
-                    undo.remember_checkpoint(
+                    checkout_with_checkpoint(
                         &repository_id,
-                        checkpoint,
-                        after,
-                        "undo.checkoutState",
-                    );
-                    result?;
-                    return refs::read(&repository).map_err(|error| match error {
-                        refs::ReadRefsError::InvalidEncoding => {
-                            ref_write::WriteRefError::GitFailed(
-                                "El nombre de una referencia no es UTF-8".to_owned(),
-                            )
-                        }
-                        error => ref_write::WriteRefError::GitFailed(error.to_string()),
+                        &repository,
+                        &undo,
+                        &target,
+                        &options,
+                    )?;
+                    return refs::read(&repository).map_err(|error| {
+                        ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error))
                     });
                 }
                 let after = undo::checkout_snapshot(&repository).ok_or_else(|| {
@@ -2690,27 +2674,67 @@ pub async fn git_checkout(
                 undo.remember_checkout(&repository_id, before, after);
             }
             ref_write::CheckoutUndoStrategy::Checkpoint => {
-                let before = undo_checkpoint::Checkpoint::capture_checkout(&repository, &target)
-                    .map_err(|error| {
-                        ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("No se pudo crear el punto de recuperación: {error:?}")))
-                        })?;
-                before.recovery_set_label("undo.checkoutState").map_err(|_| {
-                    ref_write::WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
-                })?;
-                let result = ref_write::checkout(&repository, &target, &options);
-                let after =
-                    undo_checkpoint::Checkpoint::after(&repository, &before).map_err(|error| {
-                        ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("La copia previa permanece en el almacén de recuperación de GitThul: {error:?}")))
-                        })?;
-                undo.remember_checkpoint(&repository_id, before, after, "undo.checkoutState");
-                result?;
+                checkout_with_checkpoint(&repository_id, &repository, &undo, &target, &options)?;
             }
         }
-        refs::read(&repository).map_err(|error| ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error)))
+        refs::read(&repository)
+            .map_err(|error| ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error)))
     })
     .await
-    .map_err(|error| GitCommandError::internal("El cambio de referencia se interrumpió").with_diagnostic(diagnostics::Diagnostic::task("git_checkout.task", &error)))?;
+    .map_err(|error| {
+        GitCommandError::internal("El cambio de referencia se interrumpió")
+            .with_diagnostic(diagnostics::Diagnostic::task("git_checkout.task", &error))
+    })?;
     result.map_err(|error| map_checkout_error(error, &label))
+}
+
+fn checkout_with_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    target: &ref_write::RefTarget,
+    options: &ref_write::CheckoutOptions,
+) -> Result<(), ref_write::WriteRefError> {
+    use ref_write::WriteRefError;
+    use undo_checkpoint::Checkpoint;
+
+    let label = "undo.checkoutState";
+    let before = Checkpoint::capture_checkout(repository, target).map_err(|error| {
+        WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+            "write.recovery",
+            format!("No se pudo crear el punto de recuperación: {error:?}"),
+        ))
+    })?;
+    before.recovery_set_label(label).map_err(|_| {
+        WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
+    })?;
+    let result = ref_write::checkout(repository, target, options);
+    let after = Checkpoint::after(repository, &before).map_err(|error| {
+        WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+            "write.recovery",
+            format!(
+                "La copia previa permanece en el almacén de recuperación de GitThul: {error:?}"
+            ),
+        ))
+    })?;
+    if let Err(WriteRefError::AutoStashBlocked { stash }) = &result {
+        // A second stash apply can hit the same filters that prevented the
+        // initial cleanup. The checkpoint restores the saved bytes and index.
+        if let Err(error) =
+            Checkpoint::restore_blocked_checkout(repository, &before, &after, stash.as_deref())
+        {
+            return Err(WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+                "checkout.rollbackAutoStash",
+                format!(
+                    "La copia previa permanece en el almacén de recuperación de GitThul: {error:?}"
+                ),
+            )));
+        }
+        let _ = Checkpoint::recovery_complete_pair(&before, &after, label);
+    } else {
+        undo.remember_checkpoint(id, before, after, label);
+    }
+    result
 }
 
 fn map_checkout_error(error: ref_write::WriteRefError, label: &str) -> GitCommandError {
@@ -2724,6 +2748,9 @@ fn map_checkout_error(error: ref_write::WriteRefError, label: &str) -> GitComman
         ),
         ref_write::WriteRefError::CheckoutBlocked => {
             GitCommandError::new("branch.checkoutBlocked", json!({ "branch": label }))
+        }
+        ref_write::WriteRefError::AutoStashBlocked { .. } => {
+            GitCommandError::new("checkout.autoStashBlocked", json!({ "branch": label }))
         }
         ref_write::WriteRefError::RestoreFailed { output, count } => GitCommandError::git(
             "checkout.restoreFailed",
@@ -4447,5 +4474,98 @@ mod identity_tests {
             fs::read_to_string(temporary.path().join(".git/config.lock")).unwrap(),
             "held"
         );
+    }
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use std::fs;
+    use std::process::Command;
+
+    use super::{checkout_with_checkpoint, ref_write, stash, undo};
+
+    #[test]
+    fn remote_checkout_with_incomplete_autostash_restores_the_original_state() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template=", "--initial-branch=main"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "core.safecrlf", "false"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["remote", "add", "origin", "../origin.git"]);
+        let legacy = path.join("legacy.txt");
+        let wip = path.join("wip.md");
+        let attributes = path.join(".gitattributes");
+        fs::write(&legacy, b"legacy\r\nmixed\n").unwrap();
+        fs::write(&wip, b"base\n").unwrap();
+        git(&["add", "--", "legacy.txt", "wip.md"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["branch", "topic"]);
+        git(&["switch", "-qc", "incoming"]);
+        fs::write(&legacy, b"remote\r\nchange\n").unwrap();
+        git(&["commit", "-qam", "remote change"]);
+        git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        git(&["switch", "-q", "main"]);
+        fs::write(&wip, b"previous stash\n").unwrap();
+        git(&["stash", "push", "-qm", "previous stash"]);
+        fs::write(&wip, b"staged\n").unwrap();
+        git(&["add", "--", "wip.md"]);
+        fs::write(&wip, b"unstaged\n").unwrap();
+        // Git's tracked-only stash leaves this untracked rule in effect. It
+        // makes the legacy blob dirty again even after a successful stash.
+        fs::write(&attributes, b"*.txt text eol=crlf\n").unwrap();
+
+        let head = git(&["rev-parse", "HEAD"]);
+        let local_tip = git(&["rev-parse", "refs/heads/topic"]);
+        let remote_tip = git(&["rev-parse", "refs/remotes/origin/topic"]);
+        let index = git(&["ls-files", "--stage", "-z"]);
+        let wip_status = git(&["status", "--porcelain=v2", "-z"]);
+        let stash_list = git(&["stash", "list", "--format=%H%x00%gs"]);
+        let target = ref_write::RefTarget::RemoteBranch {
+            name: "origin/topic".to_owned(),
+            remote: "origin".to_owned(),
+        };
+        let options = serde_json::from_value(serde_json::json!({
+            "autoStash": true,
+            "remoteMode": "fastForward",
+            "expectedLocalTip": local_tip.trim(),
+            "expectedRemoteTip": remote_tip.trim(),
+        }))
+        .unwrap();
+        let undo = undo::UndoStacks::default();
+        let error =
+            checkout_with_checkpoint("fixture", path, &undo, &target, &options).unwrap_err();
+        assert!(matches!(
+            error,
+            ref_write::WriteRefError::AutoStashBlocked { .. }
+        ));
+
+        assert_eq!(git(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+        assert_eq!(git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&["rev-parse", "refs/heads/topic"]), local_tip);
+        assert_eq!(git(&["rev-parse", "refs/remotes/origin/topic"]), remote_tip);
+        assert_eq!(git(&["ls-files", "--stage", "-z"]), index);
+        assert_eq!(git(&["status", "--porcelain=v2", "-z"]), wip_status);
+        assert_eq!(git(&["stash", "list", "--format=%H%x00%gs"]), stash_list);
+        assert_eq!(fs::read(legacy).unwrap(), b"legacy\r\nmixed\n");
+        assert_eq!(fs::read(wip).unwrap(), b"unstaged\n");
+        assert_eq!(fs::read(attributes).unwrap(), b"*.txt text eol=crlf\n");
+        assert_eq!(stash::recovery_kind(path), None);
     }
 }

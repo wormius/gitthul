@@ -1133,15 +1133,17 @@ export function WorkingView({ base }: WorkingViewProps) {
                           })}
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => {
-                      markConflictsResolved(status.conflicted.map((file) => file.path));
-                    }}
-                  >
-                    {t('resolve.mark.all')}
-                  </Button>
+                  {hasConflicts && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        markConflictsResolved(status.conflicted.map((file) => file.path));
+                      }}
+                    >
+                      {t('resolve.mark.all')}
+                    </Button>
+                  )}
                 </div>
               }
             >

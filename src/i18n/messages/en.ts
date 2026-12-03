@@ -1748,9 +1748,14 @@ export const en: Messages = {
     'Switching to {branch} would overwrite uncommitted changes in {count} files',
   'error.checkout.dirtyTree.cause':
     'These files contain uncommitted changes that would be lost when switching to {branch}.',
-  'error.checkout.restoreFailed.title': 'The changes could not be restored onto {branch}',
+  'error.checkout.autoStashBlocked.title':
+    'Switch to {branch} stopped because changes remained after auto-stash',
+  'error.checkout.autoStashBlocked.cause':
+    'Git still detected changes in tracked files after auto-stash. GitThul restored the state from before the switch attempt.',
+  'error.checkout.restoreFailed.title':
+    'Auto-stash restoration failed during the attempt to switch to {branch}',
   'error.checkout.restoreFailed.cause':
-    'The branch changed, but the automatic stash was kept as a backup because restoring it caused conflicts.',
+    'Git ran into a problem while restoring the stashed changes. Check the diagnostic for the step that failed.',
   'error.branch.exists.title': 'A branch called {branch} already exists',
   'error.branch.exists.cause': 'Two branches cannot share a name inside the same repository.',
   'error.branch.checkoutBlocked.title':

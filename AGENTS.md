@@ -272,6 +272,11 @@ capturas de alcance limitado para operaciones predecibles y completas para termi
 integraciones, hooks, auto-stash y otras escrituras cuyo alcance no se conoce antes.
 Cubrir colisiones con ignorados, flags del índice y los tres padres de un stash.
 
+Antes de cambiar de revisión con auto-stash, verificar que Git dejó limpio el
+trabajo rastreado. Si tras el guardado persisten cambios, cancelar el checkout
+y recuperar el estado anterior con su checkpoint, conservando los bytes del
+árbol de trabajo, el índice y la pila de stashes. No abrir el resolutor en este caso.
+
 Una integración puede terminar antes de que la reaplicación de su auto-stash
 genere conflictos. WorkingStatus.recoveryOperation = autoStash identifica esa
 recuperación independiente, también tras reabrir el repositorio. Abortar cancela

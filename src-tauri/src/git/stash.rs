@@ -479,14 +479,25 @@ pub fn abort_recovery(repository: &Path) -> Result<(), StashError> {
         ensure_stash_visible(repository, &recovery.target)?;
     }
 
+    let mut untracked = untracked_paths(repository, &recovery.target)?;
+    untracked.extend(untracked_paths(repository, &recovery.before)?);
+    let (attributes, remaining) = untracked.into_iter().partition(|path| {
+        recovery.kind == StashRecoveryKind::AutoStash
+            && Path::new(path)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))
+    });
+    // An untracked attributes file can make reset rewrite HEAD's bytes. If
+    // removed only afterward, the baseline stash can see those bytes as new
+    // local edits and refuse to apply. These rules are in the recovery stash
+    // and the abort checkpoint captures their current contents.
+    clean_paths(repository, &attributes)?;
     let reset = command(repository, &["reset", "--hard", &recovery.head])?;
     if !reset.status.success() {
         return Err(StashError::Diagnostic(reset.diagnostic));
     }
 
-    let mut untracked = untracked_paths(repository, &recovery.target)?;
-    untracked.extend(untracked_paths(repository, &recovery.before)?);
-    clean_paths(repository, &untracked)?;
+    clean_paths(repository, &remaining)?;
 
     if recovery.before != recovery.head {
         let restored = command(repository, &["stash", "apply", "--index", &recovery.before])?;
@@ -1602,6 +1613,48 @@ mod tests {
         assert_eq!(resolve(path, "HEAD").unwrap(), updated_head);
         assert_eq!(resolve(path, "refs/stash").unwrap(), target);
         assert!(!recovery_refs.present(path));
+    }
+
+    #[test]
+    fn autostash_abort_restores_baseline_with_untracked_attributes_and_mixed_eol() {
+        let temporary = repository();
+        let path = temporary.path();
+        let legacy = path.join("legacy.txt");
+        let attributes = path.join(".gitattributes");
+        let wip = path.join("wip.md");
+        git(path, &["config", "core.autocrlf", "false"]);
+        git(path, &["config", "core.safecrlf", "false"]);
+        fs::write(&legacy, b"base\r\nmixed\n").unwrap();
+        fs::write(&wip, b"base\n").unwrap();
+        git(path, &["add", "--", "legacy.txt", "wip.md"]);
+        git(path, &["commit", "-qm", "mixed line endings"]);
+        let head = resolve(path, "HEAD").unwrap();
+        fs::write(&attributes, b"*.txt text eol=crlf\n").unwrap();
+        git(path, &["stash", "push", "-qm", "saved work"]);
+        let target = resolve(path, "refs/stash").unwrap();
+        fs::write(&wip, b"staged\n").unwrap();
+        git(path, &["add", "--", "wip.md"]);
+        fs::write(&wip, b"unstaged\n").unwrap();
+
+        // Older checkouts could publish recovery even though Git refused
+        // to merge the saved changes and created no unmerged entries.
+        prepare_recovery_kind(path, &target, StashRecoveryKind::AutoStash).unwrap();
+        let baseline = fs::read(&legacy).unwrap();
+        let status = git(path, &["status", "--porcelain=v2"]);
+        let rejected = command(path, &["stash", "apply", "--index", &target]).unwrap();
+        assert!(!rejected.status.success());
+        assert!(git(path, &["ls-files", "-u"]).is_empty());
+
+        abort_recovery(path).unwrap();
+        assert_eq!(resolve(path, "HEAD").unwrap(), head);
+        assert_eq!(resolve(path, "refs/stash").unwrap(), target);
+        assert_eq!(git(path, &["stash", "list"]).lines().count(), 1);
+        assert_eq!(git(path, &["status", "--porcelain=v2"]), status);
+        assert_eq!(git(path, &["show", ":wip.md"]), "staged");
+        assert_eq!(fs::read(wip).unwrap(), b"unstaged\n");
+        assert_eq!(fs::read(legacy).unwrap(), baseline);
+        assert_eq!(fs::read(attributes).unwrap(), b"*.txt text eol=crlf\n");
+        assert_eq!(recovery_kind(path), None);
     }
 
     #[test]

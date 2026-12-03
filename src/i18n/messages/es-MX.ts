@@ -1809,9 +1809,14 @@ export const esMX = {
     'Cambiar a {branch} sobrescribiría cambios pendientes de commit en {count} archivos',
   'error.checkout.dirtyTree.cause':
     'Esos archivos contienen cambios pendientes de commit que se perderían al cambiar a {branch}.',
-  'error.checkout.restoreFailed.title': 'Los cambios no pudieron volver sobre {branch}',
+  'error.checkout.autoStashBlocked.title':
+    'Cambio a {branch} detenido por cambios pendientes tras el auto-stash',
+  'error.checkout.autoStashBlocked.cause':
+    'Git seguía detectando cambios en archivos con seguimiento después del auto-stash. GitThul restauró el estado anterior al intento.',
+  'error.checkout.restoreFailed.title':
+    'Falló la restauración del auto-stash al intentar cambiar a {branch}',
   'error.checkout.restoreFailed.cause':
-    'Se cambió de rama, pero hubo conflictos al restaurar los cambios. El stash automático se conservó como respaldo.',
+    'Git encontró un problema al restaurar los cambios guardados. Consulta el diagnóstico para ver en qué paso falló.',
   'error.branch.exists.title': 'Ya existe una rama llamada {branch}',
   'error.branch.exists.cause': 'Dos ramas no pueden compartir nombre dentro del mismo repositorio.',
   'error.branch.checkoutBlocked.title':

@@ -40,6 +40,12 @@ Git desde las listas. **Abortar** cancela la operación según el estado real de
 repositorio; la recuperación de un stash automático tiene su propio alcance,
 descrito en la [guía de recuperación](recuperacion-persistente.md).
 
+Si Git sigue detectando cambios en archivos con seguimiento después del
+auto-stash, GitThul detiene el cambio de rama y muestra el aviso correspondiente.
+El aviso de cambio detenido confirma que se recuperaron la rama, los cambios
+locales y la pila de stashes del inicio del intento. Las reglas de finales de
+línea pueden hacer que Git siga detectando esos cambios.
+
 ## Archivos que requieren otro recorrido
 
 Los binarios, archivos que superan el límite del editor y conflictos con una

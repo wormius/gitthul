@@ -1780,10 +1780,14 @@ export const de: Messages = {
     'Der Wechsel zu {branch} würde Änderungen ohne Commit in {count} Dateien überschreiben',
   'error.checkout.dirtyTree.cause':
     'Diese Dateien enthalten Änderungen ohne Commit, die beim Wechsel zu {branch} verloren gehen würden.',
+  'error.checkout.autoStashBlocked.title':
+    'Wechsel zu {branch} gestoppt, weil nach dem automatischen Stash Änderungen übrig waren',
+  'error.checkout.autoStashBlocked.cause':
+    'Git erkannte nach dem automatischen Stash weiterhin Änderungen in versionierten Dateien. GitThul hat den Zustand vor dem Wechselversuch wiederhergestellt.',
   'error.checkout.restoreFailed.title':
-    'Die Änderungen konnten auf {branch} nicht wiederhergestellt werden',
+    'Der automatische Stash konnte beim Wechselversuch zu {branch} nicht wiederhergestellt werden',
   'error.checkout.restoreFailed.cause':
-    'Der Branch wurde gewechselt, aber der automatische Stash blieb als Sicherung erhalten, weil beim Wiederherstellen Konflikte entstanden.',
+    'Beim Wiederherstellen der Änderungen ist ein Git-Fehler aufgetreten. Die Diagnose zeigt, welcher Schritt fehlgeschlagen ist.',
   'error.branch.exists.title': 'Ein Branch namens {branch} existiert bereits',
   'error.branch.exists.cause':
     'Zwei Branches können sich im selben Repository keinen Namen teilen.',
