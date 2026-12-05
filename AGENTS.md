@@ -157,6 +157,26 @@ para las rutas sin seguimiento. El visor de archivo lee el blob que resolvió el
 también para archivos truncados; no buscar esos archivos en disco ni en el árbol
 rastreado del stash. DiffSource.commit conserva la comparación contra el primer padre.
 
+El grafo del historial de archivo proyecta ancestros por cada padre real.
+FileHistoryEntry.parentConnections alimenta el dibujo en orden topológico y
+Commit.parents sigue siendo el dato que gobierna el diff. Solo kind=change
+cuenta como commit del archivo y abre el visor desde el grafo. Las entradas
+merge y fork representan conexiones sin cambios respecto al primer padre.
+Conservar merges de conexión solo si incorporan cambios del archivo al recorrido
+del primer padre y mantener únicamente las conexiones de los caminos proyectados.
+Conservar el padre común directo de carriles visibles como fork aunque sea
+anterior al primer cambio del archivo.
+Señalar la base solo para el diff de commit activo. La selección y la base
+modifican el resaltado y el resumen sin alterar las filas, sus alturas, los
+carriles ni las conexiones de la proyección. Si el primer padre queda fuera
+del grafo, identificarlo por su SHA en el resumen. Al abrir una revisión anterior
+a un renombrado, conservar la ruta de consulta del historial y abrir el visor
+con la ruta histórica de esa revisión.
+FileHistoryEntry.mergedFrom identifica el primer padre entrante cuya entrada
+coincide en ruta, objeto y modo con el archivo resultante de un merge que
+cambia el archivo respecto al primer padre. La etiqueta usa ese SHA y el diff
+usa el primer padre real.
+
 GitPort.applyStash con options.paths aplica únicamente esa selección al árbol de
 trabajo y conserva el índice y el stash. Verificar el OID del stash y el estado
 observado antes y después del checkpoint; incluir ambos extremos de los renombrados

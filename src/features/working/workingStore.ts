@@ -112,6 +112,8 @@ export type WorkingCompare =
 export interface WorkingDiff {
   path: string;
   source: DiffSource;
+  /** Ruta con la que se abrió el historial si esta revisión tenía otro nombre. */
+  historyPath?: string;
   /**
    * El commit al que se vuelve al cerrar.
    *
@@ -358,7 +360,7 @@ export interface WorkingActions {
   /** Alterna el historial del diff abierto sin cambiar su archivo ni su origen. */
   toggleDiffFileHistory: () => void;
   /** Abre el visor sobre un archivo. El commit al que volver lo pone el store. */
-  openDiff: (request: { path: string; source: DiffSource }) => void;
+  openDiff: (request: { path: string; source: DiffSource; historyPath?: string }) => void;
   closeDiff: () => void;
   /** Parche sobre las opciones: la barra mueve una cosa a la vez. */
   setDiffOptions: (patch: Partial<DiffOptions>) => void;
@@ -574,7 +576,8 @@ export const useWorkingStore = create<WorkingState & WorkingActions>((set) => ({
   toggleDiffFileHistory: () => {
     set((state) => {
       if (state.diff === null) return state;
-      const { path, source } = state.diff;
+      const { path: diffPath, source, historyPath } = state.diff;
+      const path = historyPath ?? diffPath;
       if (state.fileHistory?.path === path) return { fileHistory: null };
       const at =
         source.kind === 'commit' || source.kind === 'stash'
@@ -599,14 +602,17 @@ export const useWorkingStore = create<WorkingState & WorkingActions>((set) => ({
    * qué había marcado en la tabla; el store sí. Y desde el historial no se
    * vuelve al grafo sino al propio historial, que sigue montado detrás — CU-19.
    */
-  openDiff: ({ path, source }) => {
+  openDiff: ({ path, source, historyPath }) => {
+    const anchor = historyPath ?? path;
     set((state) => ({
-      ...(state.fileHistory?.path === path && (source.kind === 'commit' || source.kind === 'stash')
-        ? { fileHistory: { path, at: source.sha } }
+      ...(state.fileHistory?.path === anchor &&
+      (source.kind === 'commit' || source.kind === 'stash')
+        ? { fileHistory: { path: anchor, at: source.sha } }
         : {}),
       diff: {
         path,
         source,
+        ...(anchor !== path ? { historyPath: anchor } : {}),
         returnTo: state.fileHistory === null ? singleCommitOf(state.selectedCommits) : null,
       },
     }));

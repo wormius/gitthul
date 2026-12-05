@@ -185,7 +185,9 @@ export function DiffViewer({ repoId, diff, actions, status, onClose }: DiffViewe
 
   const options = useWorkingStore((state) => state.diffOptions);
   const setOptions = useWorkingStore((state) => state.setDiffOptions);
-  const historyOpen = useWorkingStore((state) => state.fileHistory?.path === diff.path);
+  const historyOpen = useWorkingStore(
+    (state) => state.fileHistory?.path === (diff.historyPath ?? diff.path),
+  );
   const toggleFileHistory = useWorkingStore((state) => state.toggleDiffFileHistory);
 
   const { path, source } = diff;

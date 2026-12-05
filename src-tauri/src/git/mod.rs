@@ -1341,7 +1341,7 @@ pub async fn git_read_tree(
 pub async fn git_read_file_history(
     id: String,
     path: String,
-) -> Result<Vec<history::Commit>, GitCommandError> {
+) -> Result<Vec<files::FileHistoryEntry>, GitCommandError> {
     let repository = existing_repository(&id)?;
     let error_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || files::read_history(&repository, &path))

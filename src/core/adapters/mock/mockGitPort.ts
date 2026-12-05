@@ -5,6 +5,7 @@ import {
   type CommitPage,
   type CommitPageRequest,
   type CommitRequest,
+  type FileHistoryEntry,
   type Person,
   type Sha,
 } from '@core/domain/commit';
@@ -635,7 +636,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
     readFileHistory: async (id, path, query) => {
       await settle(query);
 
-      return historyOfPath(find(id).history, path);
+      return historyOfPath(find(id), path);
     },
 
     readTree: async (id, _at, query) => {
@@ -1993,6 +1994,17 @@ function revisionSnapshot(repo: MockRepo, sha: Sha | null): Map<string, MockFile
   return tree;
 }
 
+function mergedFileParent(repo: MockRepo, commit: Commit, path: string): Sha | undefined {
+  const [first, ...incoming] = commit.parents;
+  if (first === undefined || incoming.length === 0) return undefined;
+
+  const result = revisionSnapshot(repo, commit.sha).get(path)?.identity;
+  if (result === undefined || revisionSnapshot(repo, first).get(path)?.identity === result) {
+    return undefined;
+  }
+  return incoming.find((parent) => revisionSnapshot(repo, parent).get(path)?.identity === result);
+}
+
 function snapshotDifference(
   before: ReadonlyMap<string, MockFileSnapshot>,
   after: ReadonlyMap<string, MockFileSnapshot>,
@@ -2207,13 +2219,120 @@ const CONFIG_IDENTITY: Person = { name: 'Alex', email: 'alex@ejemplo.org' };
 
 const GITIGNORE = '.gitignore';
 
-/** Los commits que tocaron el archivo, siguiéndolo por su nombre anterior. */
-function historyOfPath(history: History, path: string): readonly Commit[] {
-  return history.commits.filter((commit) =>
-    (history.filesBySha.get(commit.sha) ?? []).some(
-      (change) => change.path === path || change.previousPath === path,
-    ),
-  );
+/** Proyecta la historia alcanzable desde HEAD usando los cambios del fixture. */
+function historyOfPath(repo: MockRepo, path: string): readonly FileHistoryEntry[] {
+  const commits = reachableFrom(repo, repo.refs.head.sha);
+  const oldestFirst = [...commits].reverse();
+  const paths = new Map<Sha, string>([[repo.refs.head.sha, path]]);
+  const kinds = new Map<Sha, FileHistoryEntry['kind']>();
+  for (const commit of commits) {
+    const currentPath = paths.get(commit.sha) ?? path;
+    const files = filesOf(repo.history, commit.sha);
+    const change =
+      files.find((entry) => entry.path === currentPath && entry.change !== 'unmodified') ??
+      files.find((entry) => entry.change === 'renamed' && entry.previousPath === currentPath);
+    if (change) {
+      paths.set(commit.sha, change.path);
+      kinds.set(commit.sha, 'change');
+    }
+    commit.parents.forEach((parent, index) => {
+      if (paths.has(parent)) return;
+      const previousPath = index === 0 && change?.change === 'renamed' ? change.previousPath : null;
+      paths.set(parent, previousPath ?? currentPath);
+    });
+  }
+
+  // Keep merges whose incoming history adds a file commit outside the first
+  // parent's ancestry. The fixture records changes against the first parent.
+  const nearest = new Map<Sha, Sha>();
+  const connections = new Map<Sha, readonly Sha[]>();
+  for (const commit of oldestFirst) {
+    const firstParent = commit.parents[0];
+    const base = firstParent === undefined ? undefined : nearest.get(firstParent);
+    const incoming = commit.parents
+      .slice(1)
+      .map((parent) => nearest.get(parent))
+      .filter((entry): entry is Sha => entry !== undefined && entry !== base);
+    if (
+      !kinds.has(commit.sha) &&
+      incoming.length &&
+      addsFileChange(base, incoming, connections, kinds)
+    ) {
+      kinds.set(commit.sha, 'merge');
+    }
+    if (kinds.has(commit.sha)) {
+      connections.set(commit.sha, base === undefined ? incoming : [base, ...incoming]);
+      nearest.set(commit.sha, commit.sha);
+    } else if (base !== undefined) {
+      nearest.set(commit.sha, base);
+    }
+  }
+
+  // An unchanged common ancestor can still be the point where two rendered
+  // lanes split. Count arrivals along the paths retained by the projection.
+  const arrivals = new Map<Sha, number>();
+  for (const commit of commits) {
+    const count = arrivals.get(commit.sha) ?? 0;
+    const kind = kinds.get(commit.sha);
+    if (count === 0 && commit.sha !== repo.refs.head.sha && kind !== 'change') {
+      kinds.delete(commit.sha);
+      continue;
+    }
+    const kept = kind !== undefined;
+    if (count > 1 && !kept) kinds.set(commit.sha, 'fork');
+    const parents = kept ? commit.parents : commit.parents.slice(0, 1);
+    for (const parent of parents) {
+      if (kept || nearest.has(parent)) arrivals.set(parent, (arrivals.get(parent) ?? 0) + 1);
+    }
+  }
+
+  const entries: FileHistoryEntry[] = [];
+  const visibleAncestors = new Map<Sha, Sha>();
+  for (const commit of oldestFirst) {
+    const kind = kinds.get(commit.sha);
+    const parentConnections = commit.parents.map((parent) => {
+      const visible = visibleAncestors.get(parent);
+      return visible === undefined ? [] : [visible];
+    });
+    if (kind !== undefined) {
+      const entryPath = paths.get(commit.sha) ?? path;
+      const mergedFrom = kind === 'change' ? mergedFileParent(repo, commit, entryPath) : undefined;
+      entries.push({
+        kind,
+        commit,
+        path: entryPath,
+        parentConnections,
+        ...(mergedFrom === undefined ? {} : { mergedFrom }),
+      });
+      visibleAncestors.set(commit.sha, commit.sha);
+    } else if (nearest.has(commit.sha)) {
+      const base = parentConnections[0]?.[0];
+      if (base !== undefined) visibleAncestors.set(commit.sha, base);
+    }
+  }
+  return entries.reverse();
+}
+
+/** Recorre el grafo del archivo, empezando por los cambios que ya estaban en la base. */
+function addsFileChange(
+  base: Sha | undefined,
+  incoming: readonly Sha[],
+  connections: ReadonlyMap<Sha, readonly Sha[]>,
+  kinds: ReadonlyMap<Sha, FileHistoryEntry['kind']>,
+): boolean {
+  const visited = new Set<Sha>();
+  const tips = base === undefined ? incoming : [base, ...incoming];
+  for (const tip of tips) {
+    const pending = [tip];
+    while (pending.length > 0) {
+      const sha = pending.pop();
+      if (sha === undefined || visited.has(sha)) continue;
+      if (tip !== base && kinds.get(sha) === 'change') return true;
+      visited.add(sha);
+      pending.push(...(connections.get(sha) ?? []));
+    }
+  }
+  return false;
 }
 
 /*

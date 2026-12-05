@@ -39,14 +39,30 @@ la ruta y el origen arriba, y mueve todos los controles juntos a una fila
 inferior: las opciones quedan centradas y cerrar permanece a la derecha.
 
 El historial aparece en el panel derecho y la comparación actual permanece
-abierta. Si estás viendo un commit, su versión se señala en el historial; en
-una comparación entre commits se toma la versión del extremo final cuando
-aparece entre los cambios del archivo.
+abierta. El grafo conserva las ramas, bifurcaciones y merges que conectan los
+cambios del archivo. Las conexiones pueden saltar commits que no tocaron el
+archivo. Si el mismo cambio llegó por dos ramas, puedes seguir cada commit
+hasta su integración.
 
-Pulsa una versión del historial para abrir su diff. Puedes volver a pulsar el
-reloj para cerrar solo el historial, o cerrar el diff y conservar la lista de
-versiones. El botón también está disponible al ver el archivo completo y para
-archivos binarios.
+El contador incluye los commits que cambiaron el archivo respecto de su primer
+padre. Las bifurcaciones y los merges necesarios para unir cambios del archivo
+aparecen como conexiones compactas. Un padre común directo puede aparecer
+como bifurcación aunque el archivo todavía no existiera en ese commit.
+
+Pulsa un commit con cambios para abrir su diff. El resumen identifica su
+primer padre real como **Base de comparación** y el grafo resalta su fila
+cuando el padre está visible. Si el padre queda fuera del filtro, su SHA
+aparece en el resumen. La selección conserva el trazado del grafo.
+Para un commit raíz, la base es el árbol vacío. El visor usa el nombre
+que tenía el archivo en la revisión seleccionada.
+
+**Incorporado por merge desde** identifica el padre entrante que tenía la
+misma versión del archivo en esa ruta. El diff muestra lo que llegó a la
+rama receptora al comparar el resultado con el primer padre.
+
+Puedes volver a pulsar el reloj para cerrar solo el historial, o cerrar el diff
+y conservar el grafo. El botón también está disponible al ver el archivo completo
+y para archivos binarios.
 
 Git también registra el permiso de ejecución de los archivos. Por eso un archivo
 puede aparecer como modificado aunque su texto sea idéntico. El visor indica si

@@ -154,6 +154,7 @@ export function WorkingView({ base }: WorkingViewProps) {
   const dialog = useWorkingStore((state) => state.dialog);
   const fileHistory = useWorkingStore((state) => state.fileHistory);
   const diff = useWorkingStore((state) => state.diff);
+  const openDiff = useWorkingStore((state) => state.openDiff);
   const closeDiff = useWorkingStore((state) => state.closeDiff);
   const closeDialog = useWorkingStore((state) => state.closeDialog);
   const closeFileHistory = useWorkingStore((state) => state.closeFileHistory);
@@ -1300,12 +1301,17 @@ export function WorkingView({ base }: WorkingViewProps) {
       ) : fileHistory !== null ? (
         <FileHistoryPanel
           repoId={base.repoId}
+          headSha={refs?.head.sha ?? null}
           path={fileHistory.path}
           activeSha={fileHistory.at}
           openLatest={fileHistory.openLatest}
+          {...(diff?.source.kind === 'commit' &&
+          (diff.historyPath ?? diff.path) === fileHistory.path
+            ? { comparisonSha: diff.source.sha }
+            : {})}
           menuFor={commitMenuFor}
-          onOpenDiff={(sha) => {
-            actions.openDiff(fileHistory.path, { kind: 'commit', sha });
+          onOpenDiff={(sha, path) => {
+            openDiff({ path, source: { kind: 'commit', sha }, historyPath: fileHistory.path });
           }}
           onClose={closeFileHistory}
         />

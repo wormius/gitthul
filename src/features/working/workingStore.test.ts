@@ -83,6 +83,24 @@ it('marca la versión abierta del historial y lo cierra al seleccionar otro comm
   expect(useWorkingStore.getState().diff).toBeNull();
 });
 
+it('mantiene la ruta del historial al abrir una versión anterior a un renombrado', () => {
+  const store = useWorkingStore.getState();
+  store.openFileHistory('nuevo.txt', 'head', true);
+  store.openDiff({
+    path: 'anterior.txt',
+    source: { kind: 'commit', sha: 'version' },
+    historyPath: 'nuevo.txt',
+  });
+
+  expect(useWorkingStore.getState().fileHistory).toEqual({ path: 'nuevo.txt', at: 'version' });
+  expect(useWorkingStore.getState().diff?.path).toBe('anterior.txt');
+  store.toggleDiffFileHistory();
+  expect(useWorkingStore.getState().fileHistory).toBeNull();
+  store.toggleDiffFileHistory();
+  expect(useWorkingStore.getState().fileHistory).toEqual({ path: 'nuevo.txt', at: 'version' });
+  expect(useWorkingStore.getState().diff?.path).toBe('anterior.txt');
+});
+
 it.each<[DiffSource, string | undefined]>([
   [{ kind: 'worktree' }, undefined],
   [{ kind: 'index' }, undefined],

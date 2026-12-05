@@ -842,7 +842,7 @@ describe('búsqueda global', () => {
     const readHistory = vi
       .spyOn(testPorts.git, 'readFileHistory')
       .mockImplementation(async (...args) =>
-        (await originalHistory(...args)).filter((commit) => commit.sha !== refs.head.sha),
+        (await originalHistory(...args)).filter((entry) => entry.commit.sha !== refs.head.sha),
       );
     renderShell('es-MX', undefined, testPorts);
     await openRepo(user, '/home/example/projects/gitthul');
@@ -874,8 +874,8 @@ describe('búsqueda global', () => {
       ).findAllByRole('textbox'),
     ).not.toHaveLength(0);
     const newest = (await originalHistory('gitthul', 'docs/inventario.md')).find(
-      (commit) => commit.sha !== refs.head.sha,
-    )!;
+      ({ commit, kind }) => kind === 'change' && commit.sha !== refs.head.sha,
+    )!.commit;
     expect(useWorkingStore.getState().diff?.source).toEqual({ kind: 'commit', sha: newest.sha });
     expect(useWorkingStore.getState().fileHistory?.at).toBe(newest.sha);
     expect(useWorkingStore.getState().fileHistory?.openLatest).toBeUndefined();

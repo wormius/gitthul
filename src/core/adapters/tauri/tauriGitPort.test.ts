@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { GitOperationError, OperationCancelledError } from '@core/domain/errors';
-import type { CommitDetails } from '@core/domain/commit';
+import type { CommitDetails, FileHistoryEntry } from '@core/domain/commit';
 import type { FileDiff } from '@core/domain/diff';
 import type { RefsSnapshot } from '@core/domain/refs';
 import type { Repository } from '@core/domain/repository';
@@ -739,6 +739,58 @@ describe('tauriGitPort', () => {
   });
 
   it('lee contenido, árbol e historial de archivo en Rust', async () => {
+    const identity = { name: 'Alex', email: 'alex@example.org' };
+    const hiddenParent = 'b'.repeat(40);
+    const fork = 'c'.repeat(40);
+    const first = 'd'.repeat(40);
+    const history: readonly FileHistoryEntry[] = [
+      {
+        commit: {
+          sha: 'a'.repeat(40),
+          summary: 'Fusionar una rama',
+          body: '',
+          author: identity,
+          authoredAt: 42,
+          committer: identity,
+          committedAt: 42,
+          parents: [hiddenParent, first],
+        },
+        path: 'src/app.ts',
+        kind: 'change',
+        parentConnections: [[fork], [first]],
+        mergedFrom: first,
+      },
+      {
+        commit: {
+          sha: first,
+          summary: 'Cambiar la aplicación',
+          body: '',
+          author: identity,
+          authoredAt: 24,
+          committer: identity,
+          committedAt: 24,
+          parents: [fork],
+        },
+        path: 'src/app.ts',
+        kind: 'change',
+        parentConnections: [[fork]],
+      },
+      {
+        commit: {
+          sha: fork,
+          summary: 'Crear la aplicación',
+          body: '',
+          author: identity,
+          authoredAt: 12,
+          committer: identity,
+          committedAt: 12,
+          parents: [],
+        },
+        path: 'src/app.ts',
+        kind: 'change',
+        parentConnections: [],
+      },
+    ];
     const call = vi.fn((command: string) => {
       if (command === 'git_read_file') {
         return Promise.resolve({
@@ -753,13 +805,13 @@ describe('tauriGitPort', () => {
       if (command === 'git_read_tree') {
         return Promise.resolve([{ path: 'src', kind: 'directory' }]);
       }
-      return Promise.resolve([]);
+      return Promise.resolve(history);
     });
     const port = createTauriGitPort(call);
 
     await port.readFile('/repos/uno', 'src/app.ts', 'a'.repeat(40));
     await port.readTree('/repos/uno');
-    await port.readFileHistory('/repos/uno', 'src/app.ts');
+    await expect(port.readFileHistory('/repos/uno', 'src/app.ts')).resolves.toEqual(history);
 
     expect(call.mock.calls).toEqual([
       ['git_read_file', { id: '/repos/uno', path: 'src/app.ts', at: 'a'.repeat(40) }],

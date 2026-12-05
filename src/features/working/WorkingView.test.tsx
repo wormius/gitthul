@@ -13,7 +13,13 @@ import { createMockGitPort } from '@core/adapters/mock/mockGitPort';
 import { createMockSystemPort } from '@core/adapters/mock/mockSystemPort';
 import { createMockLibraryPort } from '@core/adapters/mock/mockLibraryPort';
 import { selectPorts, type AppPorts } from '@core/adapters/selectPorts';
-import { isMerge, shortSha, type Commit, type CommitPageRequest } from '@core/domain/commit';
+import {
+  isMerge,
+  shortSha,
+  type Commit,
+  type CommitPageRequest,
+  type FileHistoryEntry,
+} from '@core/domain/commit';
 import type { FileDiff } from '@core/domain/diff';
 import { normalizeSession } from '@core/domain/session';
 import { GitOperationError, OperationCancelledError } from '@core/domain/errors';
@@ -59,6 +65,20 @@ function renderApp(ports: AppPorts) {
       </ThemeProvider>
     </PortsContext>,
   );
+}
+
+function fileHistoryLayout(history: HTMLElement) {
+  const list = within(history).getByRole('list', { name: 'Commits' });
+  return [...list.querySelectorAll('canvas')].map((canvas) => {
+    const row = canvas.closest<HTMLElement>('[id][role="listitem"],[id][role="presentation"]');
+    return {
+      id: row?.id,
+      height: row?.style.height,
+      offset: row?.style.transform,
+      width: canvas.style.width,
+      canvasHeight: canvas.style.height,
+    };
+  });
 }
 
 /** Doble clic real: selecciona con el primero y abre con el segundo. */
@@ -2419,7 +2439,7 @@ describe('WorkingView', () => {
     expect(screen.queryByRole('region', { name: 'Diff de docs/inventario.md' })).toBeNull();
     expect(within(history).getByText('Historial del archivo')).toBeVisible();
     expect(await within(history).findByText('docs/inventario.md')).toBeVisible();
-    expect(within(history).getByText('Resumen de cambios')).toBeVisible();
+    expect(within(history).getByText('Cambios del commit')).toBeVisible();
 
     // El fixture reparte `docs/inventario.md` por la historia, así que la lista
     // trae commits de verdad y no un vacío.
@@ -2451,6 +2471,126 @@ describe('WorkingView', () => {
     expect(
       screen.queryByRole('region', { name: 'Historial de docs/inventario.md' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('indica de dónde llegó un archivo en un merge y compara contra su primer padre', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const path = 'docs/inventario.md';
+    const entries = await ports.git.readFileHistory('gitthul', path);
+    const entry = entries.find(
+      ({ commit, kind }) => kind === 'change' && commit.parents.length > 1,
+    );
+    if (!entry) throw new Error('El fixture necesita un merge con cambios');
+    const base = entry.commit.parents[0]!;
+    const mergedFrom = entry.commit.parents[1]!;
+    const historyRead = vi
+      .spyOn(ports.git, 'readFileHistory')
+      .mockResolvedValue([
+        { ...entry, mergedFrom, parentConnections: entry.commit.parents.map(() => []) },
+      ]);
+    const readDiff = vi.spyOn(ports.git, 'readDiff');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => useWorkingStore.getState().openFileHistory(path));
+    const history = await screen.findByRole('region', { name: `Historial de ${path}` });
+    const version = within(await within(history).findByRole('listitem')).getByRole('button');
+    const layout = fileHistoryLayout(history);
+    expect(layout).toHaveLength(1);
+    const sourceLabel = `Incorporado por merge desde ${shortSha(mergedFrom)}`;
+    const origin = within(version).getByTitle(`Incorporado por merge desde ${mergedFrom}`);
+    expect(origin).toBeVisible();
+    expect(origin).toHaveTextContent(sourceLabel);
+
+    await user.click(version);
+    expect(await screen.findByRole('region', { name: `Diff de ${path}` })).toBeVisible();
+    expect(origin).toBeVisible();
+    expect(history.querySelector('[data-history-base-summary]')).toHaveTextContent(shortSha(base));
+    expect(history.querySelector('[data-base]')).toBeNull();
+    expect(fileHistoryLayout(history)).toEqual(layout);
+    expect(version).toHaveAttribute('aria-current', 'true');
+    expect(within(history).getAllByRole('listitem')).toHaveLength(1);
+    expect(readDiff).toHaveBeenCalledWith(
+      'gitthul',
+      expect.objectContaining({ path, source: { kind: 'commit', sha: entry.commit.sha } }),
+      expect.anything(),
+    );
+    expect(historyRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('dibuja las uniones sin cambios y abre solo los commits que modifican el archivo', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const path = 'docs/inventario.md';
+    const entries = await ports.git.readFileHistory('gitthul', path);
+    const changed = entries.find(({ commit, kind }) => kind === 'change' && commit.parents[0]);
+    if (!changed) throw new Error('El fixture necesita una revisión con padre');
+    const base = (await ports.git.readCommit('gitthul', changed.commit.parents[0]!)).commit;
+    const merge: FileHistoryEntry = {
+      kind: 'merge',
+      commit: {
+        ...changed.commit,
+        sha: 'f'.repeat(40),
+        summary: 'Unir ramas sin modificar el archivo',
+        parents: [changed.commit.sha, base.sha],
+      },
+      path,
+      parentConnections: [[changed.commit.sha], [base.sha]],
+    };
+    const fork: FileHistoryEntry = {
+      kind: 'fork',
+      commit: base,
+      path,
+      parentConnections: base.parents.map(() => []),
+    };
+    vi.spyOn(ports.git, 'readFileHistory').mockResolvedValue([
+      merge,
+      {
+        ...changed,
+        parentConnections: [[base.sha], ...changed.commit.parents.slice(1).map(() => [])],
+      },
+      fork,
+    ]);
+    const readDiff = vi.spyOn(ports.git, 'readDiff');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => useWorkingStore.getState().openFileHistory(path, undefined, true));
+    const history = await screen.findByRole('region', { name: `Historial de ${path}` });
+    const version = within(await within(history).findByRole('listitem')).getByRole('button');
+    await waitFor(() =>
+      expect(readDiff).toHaveBeenCalledWith(
+        'gitthul',
+        expect.objectContaining({ path, source: { kind: 'commit', sha: changed.commit.sha } }),
+        expect.anything(),
+      ),
+    );
+    expect(version).toHaveAttribute('aria-current', 'true');
+    expect(
+      within(history).getByText('Commits').parentElement?.querySelector('dd'),
+    ).toHaveTextContent(/^1$/);
+    const mergeConnector = history.querySelector('[data-history-connector="merge"]');
+    const forkConnector = history.querySelector('[data-history-connector="fork"]');
+    expect(mergeConnector).toHaveTextContent('Merge');
+    expect(forkConnector).toHaveTextContent('Bifurcación');
+    expect(mergeConnector?.querySelector('button')).toBeNull();
+    expect(forkConnector?.querySelector('button')).toBeNull();
+    expect(forkConnector).toHaveAttribute('data-base');
+    expect(history.querySelector('[data-history-base-summary]')).toHaveTextContent(
+      shortSha(base.sha),
+    );
+    expect(useWorkingStore.getState().diff?.source).toEqual({
+      kind: 'commit',
+      sha: changed.commit.sha,
+    });
+
+    const layout = fileHistoryLayout(history);
+    await user.click(screen.getByRole('button', { name: `Cerrar el diff de ${path}` }));
+    expect(history.querySelector('[data-base]')).toBeNull();
+    expect(fileHistoryLayout(history)).toEqual(layout);
   });
 
   it.each([false, true])(

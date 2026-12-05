@@ -39,6 +39,8 @@ interface VirtualListProps<T> {
   items: readonly T[];
   getKey: (item: T, index: number) => string;
   renderRow: (item: T, context: VirtualRowContext) => ReactNode;
+  /** Las filas de contexto se muestran dentro de la lista sin anunciarse como elementos. */
+  isContextRow?: (item: T) => boolean;
   /** Nombre accesible de la lista, p. ej. «Commits de gitthul». */
   label: string;
   /**
@@ -47,8 +49,8 @@ interface VirtualListProps<T> {
    * una lista, y el nombre y el recuento los pone la tabla.
    */
   semantics?: 'auto' | 'rowgroup';
-  /** Alto estimado de fila. Por defecto el de la densidad cómoda. */
-  rowHeight?: number;
+  /** Alto estimado fijo o por fila. Por defecto el de la densidad cómoda. */
+  rowHeight?: number | ((item: T) => number);
   overscan?: number;
   selectionMode?: SelectionMode;
   selected?: ReadonlySet<string>;
@@ -109,6 +111,7 @@ export function VirtualList<T>({
   items,
   getKey,
   renderRow,
+  isContextRow,
   label,
   semantics = 'auto',
   rowHeight = DEFAULT_ROW_HEIGHT,
@@ -191,7 +194,11 @@ export function VirtualList<T>({
     count: items.length,
     getScrollElement: () =>
       useExternalScroll ? (scrollParent.current ?? null) : (scrollRef.current ?? null),
-    estimateSize: () => rowHeight,
+    estimateSize: (index) => {
+      if (typeof rowHeight === 'number') return rowHeight;
+      const item = items[index];
+      return item === undefined ? DEFAULT_ROW_HEIGHT : rowHeight(item);
+    },
     getItemKey: (index) => {
       const item = items[index];
 
@@ -369,7 +376,13 @@ export function VirtualList<T>({
               <div
                 key={id}
                 id={`${baseId}${id}`}
-                role={inGrid ? 'presentation' : selectable ? 'option' : 'listitem'}
+                role={
+                  inGrid || isContextRow?.(item)
+                    ? 'presentation'
+                    : selectable
+                      ? 'option'
+                      : 'listitem'
+                }
                 aria-selected={!inGrid && selectable ? selection.isSelected(id) : undefined}
                 className={[styles.row, inGrid && styles.inGrid].filter(Boolean).join(' ')}
                 data-selected={selection.isSelected(id) ? '' : undefined}

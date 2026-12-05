@@ -59,12 +59,17 @@
  * reserva al pintar es despreciable, y lo que se reserva al calcular es lineal.
  */
 
-import type { Sha } from '@core/domain/commit';
+import type { Commit, Sha } from '@core/domain/commit';
 import { runCooperatively } from '@app/runCooperatively';
 import type { RefsSnapshot } from '@core/domain/refs';
 import { GRAPH_BRANCH_COUNT } from '@design/tokenCatalog';
 
-import type { CommitTableRow } from './commits';
+import type { CommitRowData, CommitTableRow } from './commits';
+
+type GraphRow =
+  | Exclude<CommitTableRow, CommitRowData>
+  | (Omit<CommitRowData, 'commit'> & { commit: Pick<Commit, 'sha' | 'parents'> });
+type GraphRefs = Pick<RefsSnapshot, 'head'>;
 
 export type GraphNodeKind = 'commit' | 'wip' | 'stash';
 export type GraphLineKind = 'branch' | 'wip' | 'stash';
@@ -122,7 +127,7 @@ const COLOR_ORDER: readonly number[] = [1, 6, 3, 5, 7, 4, 2, 8];
  * con la calle real del origen. Si este aún no está en la página, la calle
  * provisional sigue hasta el borde inferior como cualquier padre no cargado.
  */
-export function buildGraph(rows: readonly CommitTableRow[], refs: RefsSnapshot): GraphLayout {
+export function buildGraph(rows: readonly GraphRow[], refs?: GraphRefs): GraphLayout {
   const steps = graphSteps(rows, refs);
   let result = steps.next();
   while (!result.done) result = steps.next();
@@ -131,16 +136,16 @@ export function buildGraph(rows: readonly CommitTableRow[], refs: RefsSnapshot):
 
 /** Mismo trazado, cediendo tiempo a la terminal y cancelable al cambiar de repositorio. */
 export function buildGraphAsync(
-  rows: readonly CommitTableRow[],
-  refs: RefsSnapshot,
+  rows: readonly GraphRow[],
+  refs: GraphRefs,
   signal?: AbortSignal,
 ): Promise<GraphLayout> {
   return runCooperatively(graphSteps(rows, refs), signal);
 }
 
 function* graphSteps(
-  rows: readonly CommitTableRow[],
-  refs: RefsSnapshot,
+  rows: readonly GraphRow[],
+  refs: GraphRefs | undefined,
 ): Generator<void, GraphLayout> {
   const rowCount = rows.length;
   let renderedLaneCount = 0;
@@ -312,7 +317,7 @@ function* graphSteps(
       laneColor[lane] = branchColor;
       laneKind[lane] = KIND_WIP;
 
-      if (refs.head.sha) {
+      if (refs?.head.sha) {
         claim(lane, refs.head.sha);
         pushLink(lane, branchColor, false, KIND_WIP);
       }

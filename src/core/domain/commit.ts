@@ -43,6 +43,18 @@ export interface CommitDetails {
   refs: readonly string[];
 }
 
+/** Un nodo del grafo de un archivo, con la ruta que identifica su diff en ese commit. */
+export interface FileHistoryEntry {
+  commit: Commit;
+  path: string;
+  /** Los cambios incluyen merges con diff. Merge/fork identifican nodos de conexión. */
+  kind: 'change' | 'merge' | 'fork';
+  /** Nodos visibles que alcanza cada padre real, en el mismo orden que commit.parents. */
+  parentConnections: readonly (readonly Sha[])[];
+  /** Padre entrante cuya entrada del archivo coincide con la del merge. */
+  mergedFrom?: Sha;
+}
+
 /**
  * Lo que hace falta para escribir un commit.
  *

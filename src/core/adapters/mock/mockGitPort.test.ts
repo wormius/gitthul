@@ -1566,24 +1566,162 @@ describe('guardados', () => {
 });
 
 describe('historia de un archivo', () => {
-  it('trae solo los commits que lo tocaron, del más nuevo al más viejo', async () => {
+  function mockHistory(
+    nodes: readonly Pick<Commit, 'sha' | 'parents'>[],
+    filesBySha: ReadonlyMap<string, readonly FileChange[]>,
+  ) {
+    const world = fixtureWorld.buildWorld();
+    const repo = world.repos.get('gitthul');
+    const template = repo?.history.commits[0];
+    const head = nodes[0]?.sha;
+    if (!repo || !template || !head) throw new Error('El fixture requiere un commit de gitthul');
+    const commits = nodes.map((node) => ({ ...template, ...node }));
+    vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+      ...world,
+      repos: new Map(world.repos).set('gitthul', {
+        ...repo,
+        history: {
+          ...repo.history,
+          commits,
+          byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+          filesBySha,
+        },
+        refs: { ...repo.refs, head: { ...repo.refs.head, sha: head } },
+      }),
+    });
+  }
+
+  it('proyecta el historial desde HEAD sin reemplazar los padres reales', async () => {
     const path = 'src/app/tabs.ts';
-    const commits = await git.readFileHistory('gitthul', path);
-    const files = await Promise.all(
-      commits.map(async (commit) => (await git.readCommit('gitthul', commit.sha)).files),
-    );
+    const entries = await git.readFileHistory('gitthul', path);
+    const positions = new Map(entries.map(({ commit }, index) => [commit.sha, index]));
+    const refs = await git.readRefs('gitthul');
+    const { commits } = await git.readCommits('gitthul', { start: refs.head.sha });
+    const reachable = new Map(commits.map((commit) => [commit.sha, commit]));
 
-    expect(commits.length).toBeGreaterThan(0);
-    expect(files.every((entries) => entries.some((file) => file.path === path))).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'change')).toBe(true);
+    expect(entries.some(({ commit, kind }) => isMerge(commit) && kind === 'change')).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'merge')).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'fork')).toBe(true);
 
-    const dates = commits.map((commit) => commit.committedAt);
-
-    expect([...dates].sort((left, right) => right - left)).toEqual(dates);
+    for (const [index, entry] of entries.entries()) {
+      expect(entry.commit).toEqual(reachable.get(entry.commit.sha));
+      expect(entry.parentConnections).toHaveLength(entry.commit.parents.length);
+      for (const sha of entry.parentConnections.flat()) {
+        expect(positions.get(sha)).toBeGreaterThan(index);
+      }
+      const { files } = await git.readCommit('gitthul', entry.commit.sha);
+      const changed = files.some(
+        (file) => file.path === entry.path && file.change !== 'unmodified',
+      );
+      expect(entry.kind === 'change', entry.commit.sha).toBe(changed);
+    }
+    expect(
+      entries.some(({ commit, parentConnections }) =>
+        commit.parents.some(
+          (parent, index) => !positions.has(parent) && parentConnections[index]?.length,
+        ),
+      ),
+    ).toBe(true);
   });
 
   it('un archivo que nadie tocó no tiene historia', async () => {
     expect(await git.readFileHistory('gitthul', 'lo/que/nunca/existió.txt')).toEqual([]);
   });
+
+  it('identifica el primer padre entrante con la misma versión importada del archivo', async () => {
+    const path = 'docs/guia.md';
+    const edit: FileChange = {
+      path,
+      change: 'modified',
+      binary: false,
+      insertions: 1,
+      deletions: 1,
+    };
+    mockHistory(
+      [
+        { sha: 'edit-merge', parents: ['imported', 'incoming'] },
+        { sha: 'imported', parents: ['ours', 'other', 'incoming', 'also-incoming'] },
+        { sha: 'also-incoming', parents: ['ours'] },
+        { sha: 'incoming', parents: ['ours'] },
+        { sha: 'other', parents: ['ours'] },
+        { sha: 'ours', parents: [] },
+      ],
+      new Map([
+        ['edit-merge', [{ ...edit }]],
+        ['imported', [edit]],
+        ['also-incoming', [edit]],
+        ['incoming', [edit]],
+        ['other', [{ ...edit }]],
+        ['ours', [{ ...edit, change: 'added', deletions: 0 }]],
+      ]),
+    );
+
+    const entries = await git.readFileHistory('gitthul', path);
+
+    expect(entries.find(({ commit }) => commit.sha === 'imported')).toMatchObject({
+      kind: 'change',
+      mergedFrom: 'incoming',
+    });
+    expect(entries.find(({ commit }) => commit.sha === 'edit-merge')).not.toHaveProperty(
+      'mergedFrom',
+    );
+  });
+
+  it.each([true, false])(
+    'omite un merge redundante y conserva la bifurcación (archivo previo: %s)',
+    async (existedBeforeFork) => {
+      const path = 'docs/guia.md';
+      const edit: FileChange = {
+        path,
+        change: 'modified',
+        binary: false,
+        insertions: 1,
+        deletions: 1,
+      };
+      const add = { ...edit, change: 'added' as const, deletions: 0 };
+      const branchChange = existedBeforeFork ? edit : add;
+      const filesBySha = new Map([
+        ['head', [edit]],
+        ['left', [branchChange]],
+        ['right', [branchChange]],
+      ]);
+      if (existedBeforeFork) filesBySha.set('fork', [add]);
+      mockHistory(
+        [
+          { sha: 'head', parents: ['redundant'] },
+          { sha: 'redundant', parents: ['merge-left', 'merge-right'] },
+          { sha: 'merge-right', parents: ['right', 'left'] },
+          { sha: 'merge-left', parents: ['left', 'right'] },
+          { sha: 'right', parents: ['fork'] },
+          { sha: 'left', parents: ['fork'] },
+          { sha: 'fork', parents: ['older'] },
+          { sha: 'older', parents: [] },
+        ],
+        filesBySha,
+      );
+
+      const entries = await git.readFileHistory('gitthul', path);
+
+      expect(entries.map(({ commit }) => commit.sha)).toEqual([
+        'head',
+        'merge-left',
+        'right',
+        'left',
+        'fork',
+      ]);
+      expect(entries[0]).toMatchObject({
+        kind: 'change',
+        parentConnections: [['merge-left']],
+      });
+      expect(entries[2]?.parentConnections).toEqual([['fork']]);
+      expect(entries[3]?.parentConnections).toEqual([['fork']]);
+      expect(entries[4]).toMatchObject({
+        kind: existedBeforeFork ? 'change' : 'fork',
+        parentConnections: [[]],
+      });
+    },
+  );
 });
 
 /*
