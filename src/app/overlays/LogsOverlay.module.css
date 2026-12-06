@@ -2,11 +2,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  min-height: 18rem;
-  max-height: min(62vh, 42rem);
+  min-height: min(18rem, 32vh);
+  max-height: min(52vh, 42rem);
   margin: 0;
   padding: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   font-family: var(--font-family-code);
   font-size: var(--code-size-sm);
   list-style: none;
@@ -19,11 +20,14 @@
   align-items: baseline;
   padding: var(--space-2) var(--space-3);
   background-color: var(--surface-sunken);
-  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--border-hairline);
+  border-radius: var(--radius-md);
 }
 
 .time,
 .scope {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
 }
 
@@ -63,7 +67,7 @@
 
 .state {
   display: grid;
-  min-height: 18rem;
+  min-height: min(18rem, 32vh);
   margin: 0;
   color: var(--text-muted);
   place-items: center;
@@ -87,21 +91,19 @@
   gap: var(--space-2);
   margin-bottom: var(--space-3);
 }
-.filters label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.filters input,
-.filters select {
+.filters > div {
+  flex: 1 1 10rem;
   min-width: 0;
-  max-width: 100%;
-  padding: var(--space-1) var(--space-2);
-  color: var(--text-primary);
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font: inherit;
+}
+.minimum > div {
+  flex-direction: row;
+  align-items: center;
+}
+.minimum label {
+  white-space: nowrap;
+}
+.minimum select {
+  flex: 1;
 }
 .detail pre {
   margin: var(--space-2) 0;

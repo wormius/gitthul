@@ -32,6 +32,7 @@
 .title {
   margin: 0;
   font-size: var(--text-lg);
+  font-weight: var(--font-weight-medium);
   line-height: var(--line-height-ui);
 }
 
@@ -43,6 +44,8 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-3);
   align-items: center;
   margin-top: var(--space-2);

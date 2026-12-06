@@ -4,7 +4,7 @@
   gap: var(--space-2);
   min-width: 0;
   padding: var(--space-3);
-  border: var(--border-width) dashed var(--border-subtle);
+  border: var(--border-width) solid var(--border-hairline);
   border-radius: var(--radius-lg);
 }
 .zone[data-collapsed] {
@@ -18,14 +18,17 @@
   opacity: 0.45;
 }
 .zone[data-drop-target] {
-  background-color: var(--surface-hover);
-  border-color: var(--border-accent);
+  background-color: var(--accent-wash);
+  border-color: var(--selection-edge);
+  outline: var(--focus-ring-width) dashed var(--selection-edge);
+  outline-offset: -4px;
 }
 .header {
   display: flex;
   gap: var(--space-1);
   align-items: center;
   min-width: 0;
+  min-height: var(--control-height-sm);
 }
 .disclosure {
   flex: 0 0 auto;
@@ -63,7 +66,7 @@
   gap: var(--space-1);
   flex: 0 0 auto;
   margin-left: auto;
-  opacity: 0;
+  opacity: 0.6;
 }
 .zone:hover .actions,
 .zone:focus-within .actions {
@@ -75,7 +78,7 @@
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
   gap: var(--space-3);
   min-width: 0;
 }

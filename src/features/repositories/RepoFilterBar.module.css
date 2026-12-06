@@ -7,7 +7,7 @@
 .bar {
   display: flex;
   flex: 0 0 auto;
-  gap: var(--space-2);
+  gap: var(--space-3);
   align-items: center;
   padding: 0 var(--space-3) var(--space-3);
 }
@@ -15,7 +15,7 @@
 .search {
   flex: 1 1 auto;
   min-width: 0;
-  margin-right: var(--space-4);
+  margin-right: 0;
 }
 
 /* Cada pareja etiqueta + control se agrupa en un flex row compacto. Ninguno de
@@ -24,4 +24,14 @@
   display: flex;
   flex: 0 0 auto;
   align-items: center;
+}
+
+@container (max-width: 20rem) {
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  .search {
+    flex-basis: 100%;
+  }
 }

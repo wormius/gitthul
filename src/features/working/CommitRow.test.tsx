@@ -10,7 +10,7 @@ import { CommitRow } from './CommitRow';
 import { buildGraph } from './graph';
 import { resolveGraphMetrics, resolveGraphPalette } from './graphPaint';
 
-it('mantiene SHA, autor y ambas fechas asociados al commit aunque difieran las fechas de Git', () => {
+it.each([false, true])('mantiene SHA, autor y fechas exactas con fecha compacta: %s', (compact) => {
   const commits: Commit[] = [
     {
       sha: '53192f9f70d61078fdbf57cfc16300bebe5c51d7',
@@ -54,6 +54,9 @@ it('mantiene SHA, autor y ambas fechas asociados al commit aunque difieran las f
     dateStyle: 'short',
     timeStyle: 'medium',
   });
+  const displayDateFormat = compact
+    ? new Intl.DateTimeFormat('es-MX', { dateStyle: 'short' })
+    : dateFormat;
   render(
     <I18nProvider initialLocale="es-MX">
       <DataGrid
@@ -73,6 +76,7 @@ it('mantiene SHA, autor y ambas fechas asociados al commit aunque difieran las f
             index={index}
             selected={index === 0}
             dateFormat={dateFormat}
+            displayDateFormat={displayDateFormat}
             graph={graph}
             labels={[]}
             menu={{ items: [], label: row.commit.summary }}
@@ -88,7 +92,7 @@ it('mantiene SHA, autor y ambas fechas asociados al commit aunque difieran las f
     const row = screen.getByText(commit.summary).closest<HTMLElement>('[role="row"]')!;
     expect(within(row).getByText(commit.author.name)).toBeInTheDocument();
     expect(within(row).getByText(commit.sha.slice(0, 7))).toHaveAttribute('title', commit.sha);
-    const date = within(row).getByText(dateFormat.format(commit.committedAt));
+    const date = within(row).getByText(displayDateFormat.format(commit.committedAt));
     expect(date).toHaveAttribute(
       'title',
       `Fecha de autoría: ${dateFormat.format(commit.authoredAt)}\nFecha de commit: ${dateFormat.format(commit.committedAt)}`,

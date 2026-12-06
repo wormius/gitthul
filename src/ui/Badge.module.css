@@ -7,7 +7,7 @@
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   border: var(--border-width) solid;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
 }
 
 .neutral {

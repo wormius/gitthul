@@ -4,6 +4,8 @@ import { atLeast, LOG_LEVELS, type LogLevel, type LogEntry } from '@core/domain/
 import { useI18n } from '@i18n/useI18n';
 import { Button } from '@ui/Button';
 import { Spinner } from '@ui/Spinner';
+import { Input } from '@ui/Input';
+import { Select } from '@ui/Select';
 import { useSettingsData } from '@features/settings/useSettingsData';
 import { Dialog } from '@ui/Dialog';
 
@@ -148,31 +150,28 @@ export function LogsOverlay() {
     >
       <div className={styles.filters}>
         <span>{t(settings.logging.debugEnabled ? 'logs.debug' : 'logs.normal')}</span>
-        <label>
-          {t('logs.minLevel')}
-          <select value={minimum} onChange={(event) => setMinimum(event.target.value as LogLevel)}>
-            {LOG_LEVELS.map((level) => (
-              <option key={level} value={level}>
-                {level.toUpperCase()}
-              </option>
-            ))}
-          </select>
-        </label>
-        <select
-          aria-label={t('logs.allScopes')}
+        <div className={styles.minimum}>
+          <Select
+            label={t('logs.minLevel')}
+            value={minimum}
+            onChange={(event) => setMinimum(event.target.value as LogLevel)}
+            options={LOG_LEVELS.map((level) => ({ value: level, label: level.toUpperCase() }))}
+          />
+        </div>
+        <Select
+          label={t('logs.allScopes')}
+          hideLabel
           value={scope}
           onChange={(event) => setScope(event.target.value)}
-        >
-          <option value="">{t('logs.allScopes')}</option>
-          {scopes.map((value) => (
-            <option key={value} value={value}>
-              {value}
-            </option>
-          ))}
-        </select>
-        <input
+          options={[
+            { value: '', label: t('logs.allScopes') },
+            ...scopes.map((value) => ({ value, label: value })),
+          ]}
+        />
+        <Input
           type="search"
-          aria-label={t('logs.search')}
+          label={t('logs.search')}
+          hideLabel
           placeholder={t('logs.search')}
           value={query}
           onChange={(event) => setQuery(event.target.value)}

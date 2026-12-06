@@ -5,6 +5,7 @@ import { useI18n } from '@i18n/useI18n';
 import { Button } from '@ui/Button';
 import { Input } from '@ui/Input';
 import { Checkbox } from '@ui/Checkbox';
+import { Textarea } from '@ui/Textarea';
 import styles from './CredentialAccounts.module.css';
 
 export function SshKeysSection({ onCreated }: { onCreated?: (key: SshKey) => void }) {
@@ -77,12 +78,7 @@ export function SshKeysSection({ onCreated }: { onCreated?: (key: SshKey) => voi
             {shown === key.id && (
               <>
                 <p>{t('access.keys.register')}</p>
-                <textarea
-                  readOnly
-                  aria-label={t('access.keys.public')}
-                  value={key.publicKey}
-                  rows={3}
-                />
+                <Textarea readOnly label={t('access.keys.public')} value={key.publicKey} rows={3} />
               </>
             )}
           </div>

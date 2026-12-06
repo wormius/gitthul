@@ -30,6 +30,7 @@
   --surface-hover: var(--palette-hover);
   --surface-active: var(--palette-active);
   --surface-selected: var(--palette-selected);
+  --surface-header: var(--palette-raised);
 
   /* Texto */
   --text-primary: var(--palette-ink);
@@ -46,6 +47,9 @@
   /* Bordes. `subtle` separa sin gritar; `strong` es el que delimita de verdad
      y cumple 3:1 contra las superficies que separa. */
   --border-subtle: var(--palette-border);
+  /* Separadores pasivos; los controles conservan sus bordes de contraste. */
+  --border-hairline: color-mix(in srgb, var(--palette-border) 45%, transparent);
+  --selection-edge: var(--palette-accent-text);
   --border-strong: var(--palette-border-strong);
   --border-accent: var(--palette-accent-border);
   --border-success: var(--palette-success-border);
@@ -210,9 +214,9 @@
   --z-tooltip: 1100;
 
   /* Radios y trazos. No dependen ni del tema ni de la densidad. */
-  --radius-sm: 3px;
-  --radius-md: 5px;
-  --radius-lg: 9px;
+  --radius-sm: 4px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
   --radius-pill: 999px;
   --border-width: 1px;
 
@@ -235,6 +239,7 @@
  */
 [data-theme='contraste'] {
   --border-subtle: var(--palette-border);
+  --border-hairline: var(--palette-border);
   --focus-ring-width: 3px;
   --focus-ring-offset: 2px;
 
@@ -296,7 +301,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root,
+  [data-theme] {
     --duration-instant: 0ms;
     --duration-fast: 0ms;
     --duration-slow: 0ms;

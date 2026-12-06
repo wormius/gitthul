@@ -76,8 +76,8 @@
   align-items: stretch;
   height: var(--row-height);
   overflow: hidden;
-  background-color: var(--surface-panel);
-  border-bottom: var(--border-width) solid var(--border-strong);
+  background-color: var(--surface-header);
+  border-bottom: var(--border-width) solid var(--border-hairline);
   scrollbar-gutter: stable;
 }
 
@@ -130,7 +130,7 @@
 .resizerLine {
   width: var(--border-width);
   height: 100%;
-  background-color: var(--border-subtle);
+  background-color: var(--border-hairline);
   transition: background-color var(--duration-fast) ease;
 }
 
@@ -173,6 +173,55 @@
 .columnScrollable .header::-webkit-scrollbar {
   display: block;
   width: var(--space-2);
+}
+
+/* Sólo las tablas que lo solicitan conservan sus mínimos. El scroll vive en
+   el viewport de filas para mantener la barra vertical al alcance del panel. */
+.minimumWidths .body {
+  overflow: clip;
+}
+
+.minimumWidths .horizontalViewport {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--surface-sunken);
+}
+
+.minimumWidths .horizontalViewport > :first-child {
+  min-width: var(--grid-content-width);
+}
+
+.minimumWidths .header {
+  scrollbar-width: thin;
+  /* Con overflow:hidden Chrome excluye el gutter del rango de scroll; usar
+     espacio exterior deja exactamente el mismo viewport que las filas. */
+  scrollbar-gutter: auto;
+  margin-inline-end: var(--table-scrollbar-width);
+}
+
+.minimumWidths .header::-webkit-scrollbar {
+  display: block;
+  width: var(--space-2);
+}
+
+.minimumWidths .horizontalViewport::-webkit-scrollbar {
+  display: block;
+  width: var(--space-2);
+  height: var(--space-2);
+}
+
+.minimumWidths .horizontalViewport::-webkit-scrollbar-track {
+  background: var(--surface-sunken);
+}
+
+.minimumWidths .horizontalViewport::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border: var(--border-width) solid var(--surface-sunken);
+  border-radius: var(--radius-pill);
+}
+
+.minimumWidths[data-table-overflow] .columnScrollbar {
+  bottom: var(--table-scrollbar-height);
 }
 
 /* Sólo el indicador se pinta sobre el grafo: la zona de agarre transparente no

@@ -9,6 +9,11 @@
 
 .message {
   max-width: 32rem;
+  padding: var(--space-6);
+  background-color: var(--surface-panel);
+  border: var(--border-width) solid var(--border-hairline);
+  border-top-color: var(--border-danger);
+  border-radius: var(--radius-lg);
   text-align: center;
 }
 

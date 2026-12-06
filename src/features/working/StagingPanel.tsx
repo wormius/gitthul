@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { useGestures } from '@app/GestureContext';
 
@@ -258,6 +258,7 @@ export function StagingPanel({
           <>
             {withPanelControl && <span className={styles.panelControlSlot} aria-hidden="true" />}
             <IconButton
+              variant="danger"
               aria-label={t('working.staging.discardAll')}
               disabled={tracking.length + stagedFiles.length === 0 || !discardPrecondition}
               icon={
@@ -278,13 +279,16 @@ export function StagingPanel({
         }
       />
 
-      <div className={styles.split}>
+      <div
+        className={styles.split}
+        style={{ '--composer-min-height': `${composerMinimumHeight}px` } as CSSProperties}
+      >
         <SplitPane
           orientation="vertical"
           label={t('working.split.composerLabel')}
           storageId="working.composer"
           defaultRatio={0.68}
-          minFirst={120}
+          minFirst={160}
           minSecond={composerMinimumHeight}
           enforceMinimumSizes
           first={

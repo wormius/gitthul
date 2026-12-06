@@ -13,6 +13,8 @@ import * as fixtureWorld from '@core/adapters/mock/fixture/world';
 import { createMockGitPort } from '@core/adapters/mock/mockGitPort';
 import { createMockSystemPort } from '@core/adapters/mock/mockSystemPort';
 import { createMockLibraryPort } from '@core/adapters/mock/mockLibraryPort';
+import { createMockSessionPort } from '@core/adapters/mock/mockSessionPort';
+import { createMockSettingsPort } from '@core/adapters/mock/mockSettingsPort';
 import { selectPorts, type AppPorts } from '@core/adapters/selectPorts';
 import {
   isMerge,
@@ -43,6 +45,10 @@ function makePorts(latency = NO_LATENCY): AppPorts {
     git: createMockGitPort({ latency }),
     system: createMockSystemPort(),
     library: createMockLibraryPort(),
+    // Each fixture owns persistence, including remounts within the same test.
+    // selectPorts uses browser storage that otherwise leaks between cases.
+    session: createMockSessionPort(),
+    settings: createMockSettingsPort(),
   };
 }
 
@@ -1054,6 +1060,59 @@ describe('WorkingView', () => {
       kind: 'localBranch',
       name: 'fix/three',
     });
+  });
+
+  it('conserva las carpetas de ramas y la referencia completa al seleccionar una hoja', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const refs = await ports.git.readRefs('gitthul');
+    const local = (name: string) => ({
+      id: `refs/heads/${name}`,
+      name,
+      kind: 'local' as const,
+      tip: refs.head.sha,
+      ahead: 0,
+      behind: 0,
+      isHead: false,
+    });
+    vi.spyOn(ports.git, 'readRefs').mockResolvedValue({
+      ...refs,
+      branches: [
+        ...refs.branches.filter((branch) => branch.kind === 'remote' || branch.isHead),
+        local('fix/rama1'),
+        local('fix/rama2'),
+      ],
+    });
+    const checkout = vi.spyOn(ports.git, 'checkout');
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+
+    const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
+    const locals = within(panel).getByRole('tree', { name: 'Ramas locales' });
+    const folder = within(locals).getByRole('treeitem', { name: 'fix' });
+    expect(folder).toHaveAttribute('aria-expanded', 'true');
+    expect(within(locals).getByRole('treeitem', { name: 'rama1' })).toHaveAttribute(
+      'aria-level',
+      '2',
+    );
+    expect(within(locals).getByRole('treeitem', { name: 'rama2' })).toHaveAttribute(
+      'aria-level',
+      '2',
+    );
+
+    await user.click(within(folder).getByText('fix'));
+    expect(folder).toHaveAttribute('aria-expanded', 'false');
+    expect(within(locals).queryByRole('treeitem', { name: 'rama1' })).toBeNull();
+    expect(within(locals).queryByRole('treeitem', { name: 'rama2' })).toBeNull();
+    expect(checkout).not.toHaveBeenCalled();
+
+    await user.click(within(folder).getByText('fix'));
+    await user.click(within(locals).getByRole('treeitem', { name: 'rama2' }));
+    expect(useWorkingStore.getState().selectedRef).toMatchObject({
+      kind: 'localBranch',
+      name: 'fix/rama2',
+    });
+    expect(checkout).not.toHaveBeenCalled();
   });
 
   it('las flechas conservan el foco en los archivos mientras cambian el diff', async () => {
@@ -4208,6 +4267,40 @@ describe('WorkingView', () => {
     ).toBeInTheDocument();
   });
 
+  it.each(['', ': gitthul'])(
+    'plegar referencias desde su control%s conserva el diff, la selección y el borrador',
+    async (suffix) => {
+      const user = userEvent.setup();
+      const ports = makePorts();
+      const readDiff = vi.spyOn(ports.git, 'readDiff');
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      const changes = await screen.findByRole('region', { name: 'Cambios' });
+      const summary = screen.getByRole('textbox', { name: 'Resumen del commit' });
+      await user.type(summary, 'Borrador de referencias');
+      await user.click(within(changes).getByText('roles.css'));
+      const viewer = await screen.findByRole('region', { name: 'Diff de src/design/roles.css' });
+      await within(viewer).findAllByRole('textbox');
+      const before = useWorkingStore.getState();
+      const reads = readDiff.mock.calls.length;
+
+      for (const action of ['Plegar', 'Desplegar']) {
+        await user.click(
+          screen.getByRole('button', {
+            name: `${action} el panel de referencias${suffix}`,
+          }),
+        );
+        expect(viewer).toBeInTheDocument();
+        expect(useWorkingStore.getState().refsCollapsed).toBe(action === 'Plegar');
+        expect(useWorkingStore.getState().diff).toBe(before.diff);
+        expect(useWorkingStore.getState().fileSelection).toEqual(before.fileSelection);
+        expect(useWorkingStore.getState().selectedCommits).toBe(before.selectedCommits);
+        expect(summary).toHaveValue('Borrador de referencias');
+        expect(readDiff).toHaveBeenCalledTimes(reads);
+      }
+    },
+  );
+
   it('redimensionar paneles conserva el diff, su selección y el borrador del commit', async () => {
     const user = userEvent.setup();
     const ports = makePorts();
@@ -5131,9 +5224,18 @@ describe('WorkingView', () => {
     expect(
       within(resolver).getByRole('button', { name: /conflictos por resolver$/ }).textContent,
     ).toBe(pending);
-    await user.keyboard('solucionPropia');
     const resultEditor = within(resolver).getByRole('textbox', { name: 'Resultado' });
+    const resultView = EditorView.findFromDOM(resultEditor)!;
+    // JSDOM cannot measure a DOM selection: yielding here lets CodeMirror's
+    // observer map the caret back to document start. Check the cursor placed
+    // by the spacer and insert synchronously at that same editor position.
+    act(() => {
+      expect(resultEditor).toHaveFocus();
+      expect(resultView.state.doc.lineAt(resultView.state.selection.main.head).text).toBe('');
+      resultView.dispatch(resultView.state.replaceSelection('solucionPropia'));
+    });
     expect(resultEditor).toHaveTextContent('solucionPropia');
+    expect(useResolveStore.getState().manual.has('docs/plan.md')).toBe(false);
     expect(
       within(resolver).getByRole('button', { name: /conflictos por resolver$/ }).textContent,
     ).not.toBe(pending);

@@ -6,8 +6,8 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
-  background-color: var(--surface-panel);
-  border-bottom: var(--border-width) solid var(--border-subtle);
+  background-color: var(--surface-header);
+  border-bottom: var(--border-width) solid var(--border-hairline);
 }
 
 .identity {
@@ -108,10 +108,10 @@
 }
 
 .close {
-  color: var(--text-danger);
+  color: var(--text-secondary);
 }
 
 .close:hover:not(:disabled) {
-  color: var(--text-danger);
-  background-color: var(--surface-danger);
+  color: var(--text-primary);
+  background-color: var(--surface-hover);
 }

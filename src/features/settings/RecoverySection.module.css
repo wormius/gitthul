@@ -35,7 +35,7 @@
 .group + .group {
   margin-block-start: var(--space-4);
   padding-block-start: var(--space-4);
-  border-block-start: 1px solid var(--border-subtle);
+  border-block-start: 1px solid var(--border-hairline);
 }
 
 .group h2,
@@ -63,7 +63,7 @@
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
 }
 
@@ -138,7 +138,7 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--surface-panel);
 }
@@ -177,7 +177,7 @@
 .pending,
 .failure {
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--surface-panel);
 }
@@ -189,4 +189,27 @@
 .failure pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.group h2 {
+  color: var(--text-primary);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-medium);
+}
+
+.group > p,
+.hint {
+  margin-block: var(--space-1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.failure {
+  border-color: var(--border-danger);
+  background: var(--surface-danger);
+}
+
+.pending {
+  border-color: var(--border-info);
+  background: var(--surface-info);
 }

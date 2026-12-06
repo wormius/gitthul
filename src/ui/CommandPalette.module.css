@@ -91,6 +91,7 @@
   cursor: pointer;
 }
 .selected {
+  box-shadow: inset 2px 0 0 var(--selection-edge);
   background-color: var(--surface-selected);
   border-color: var(--border-accent);
 }
@@ -103,7 +104,7 @@
   height: var(--control-height-md);
   color: var(--text-secondary);
   background: var(--surface-raised);
-  border: var(--border-width) solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-hairline);
   border-radius: var(--radius-md);
 }
 .icon svg {
@@ -140,7 +141,7 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-4) 0;
-  border-bottom: var(--border-width) solid var(--border-subtle);
+  border-bottom: var(--border-width) solid var(--border-hairline);
 }
 .toolbar button {
   border-radius: var(--radius-md);
@@ -165,7 +166,7 @@
   justify-content: center;
   padding-top: var(--space-4);
   margin-top: var(--space-4);
-  border-top: var(--border-width) solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-hairline);
   flex: none;
 }
 @media (max-width: 560px) {
@@ -179,5 +180,20 @@
   .option {
     gap: var(--space-3);
     padding: var(--space-3);
+  }
+}
+
+@media (max-height: 700px) {
+  .scrim {
+    padding-top: var(--space-5);
+  }
+
+  .panel {
+    max-height: calc(100dvh - var(--space-5) * 2);
+    padding: var(--space-4);
+  }
+
+  .option {
+    padding: var(--space-3) var(--space-4);
   }
 }

@@ -2,29 +2,38 @@
   display: grid;
   grid-template-columns: var(--settings-label-column, 14rem) minmax(0, 1fr);
   align-items: center;
-  column-gap: var(--space-5);
+  column-gap: var(--space-4);
   min-block-size: var(--control-height-md);
-  padding: var(--space-2) 0;
+  padding: var(--space-3) 0;
 }
 
 .row + .row {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-hairline);
 }
 
 .label {
   color: var(--text-secondary);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .control {
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-self: start;
   gap: var(--space-2);
+  max-width: 100%;
 }
 
-@media (max-width: 800px) {
+.control > [role='radiogroup'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
+}
+
+@container (max-width: 34rem) {
   .row {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-1);

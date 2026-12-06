@@ -99,6 +99,7 @@ export function RepoHeader({
       >
         <button
           type="button"
+          data-pane-control
           className={styles.header}
           onClick={onToggle}
           aria-label={`${t(collapsed ? 'working.refPanel.expand' : 'working.refPanel.collapse')}: ${name}`}

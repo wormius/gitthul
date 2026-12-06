@@ -57,14 +57,21 @@ app.windows[].dragDropEnabled=false en la configuración Tauri: su manejador
 nativo sustituye al de WebView2 y bloquea esos gestos en Windows. La aplicación
 no consume eventos nativos DragDropEvent de Tauri.
 
-En GitWorking, los separadores y el control de plegado de detalles no cierran el
-diff ni cambian la selección. El panel de detalles plegado conserva una tira con su
-botón de despliegue y mantiene montado su contenido oculto para conservar
+En GitWorking, los separadores y los controles de plegado de referencias y
+detalles no cierran el diff ni cambian la selección. El panel de detalles plegado
+conserva una tira con su botón de despliegue y mantiene montado su contenido oculto para conservar
 borradores y filtros. SplitPane recupera ratios inválidos con su reparto inicial;
 cuando no caben ambos mínimos, distribuye el espacio en proporción a ellos.
 En Seguimiento y Stage, el botón de plegado se alinea antes de la papelera y el
 filtro. StagingPanel reserva su espacio; WorkingView conserva el botón fuera del
 contenido inert y mantiene su nodo al plegar para conservar el foco del teclado.
+El reparto inicial limita la anchura de ambos laterales en ventanas grandes;
+los ratios guardados prevalecen y redimensionar no pliega paneles automáticamente.
+Las ramas conservan la jerarquía por prefijos separados con / en el árbol.
+CommitTable preserva mínimos legibles y desplaza horizontalmente la tabla cuando
+no caben. Mantener accesible el scroll vertical, sincronizar cabecera/cuerpo y
+reservar el espacio de las barras nativas; el grafo conserva su scroll propio.
+Esta opción de DataGrid no se activa en el grafo de Terminal.
 
 Las marcas de MarkerScrollbar son visuales. El control de desplazamiento
 recibe el arrastre aunque se superponga a una marca y la pista centra la vista

@@ -9,6 +9,7 @@
  * envuelve sin desplazar — mismo criterio que `RepoActionsBar`.
  */
 .container {
+  container-type: inline-size;
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
@@ -30,5 +31,26 @@
   width: 1px;
   height: 2em;
   margin-inline: var(--space-2);
-  background-color: var(--border-subtle);
+  background-color: var(--border-hairline);
+}
+
+/* Compact spacing first. Large text keeps the existing wrapping behavior so
+   every direct action remains visible without another menu or scroll gesture. */
+@container (max-width: 560px) {
+  .bar {
+    --action-padding-inline: var(--space-2);
+    --action-gap: var(--space-1);
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
+
+  .bar > * {
+    flex: none;
+  }
+
+  .separator {
+    margin-inline: var(--space-1);
+  }
 }

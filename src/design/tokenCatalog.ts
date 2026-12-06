@@ -70,6 +70,7 @@ export const COLOR_TOKENS: readonly TokenGroup[] = [
       '--surface-hover',
       '--surface-active',
       '--surface-selected',
+      '--surface-header',
     ],
   },
   {
@@ -95,6 +96,7 @@ export const COLOR_TOKENS: readonly TokenGroup[] = [
       '--border-subtle',
       '--border-strong',
       '--border-accent',
+      '--selection-edge',
       '--border-success',
       '--border-warning',
       '--border-danger',
@@ -182,6 +184,11 @@ export const COLOR_TOKENS: readonly TokenGroup[] = [
 ];
 
 export const MEASURE_TOKENS: readonly TokenGroup[] = [
+  {
+    title: 'Composición de superficies',
+    kind: 'value',
+    tokens: ['--border-hairline'],
+  },
   {
     title: 'Espaciado',
     kind: 'value',

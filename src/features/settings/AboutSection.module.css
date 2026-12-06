@@ -13,8 +13,10 @@
 }
 
 .logo {
-  height: 30rem;
+  height: clamp(7rem, 24vh, 12rem);
   width: auto;
+  max-width: 100%;
+  object-fit: contain;
 }
 
 .version {
@@ -38,12 +40,14 @@
 
 .tagline {
   font-size: var(--text-sm);
-  color: var(--text-tertiary);
+  color: var(--text-muted);
   margin: 0;
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-4);
   margin-top: var(--space-3);
 }

@@ -35,21 +35,18 @@
   min-height: calc(var(--control-height-lg) + var(--space-5));
   padding: var(--space-4);
   color: var(--text-primary);
-  background-color: color-mix(
-    in srgb,
-    var(--surface-raised) 86%,
-    var(--toast-color, var(--text-info))
-  );
-  border: var(--border-width) solid var(--toast-border, var(--border-strong));
+  background-color: var(--surface-raised);
+  border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-lg);
+  border-inline-start: 2px solid var(--toast-color, var(--text-info));
   box-shadow: var(--shadow-overlay);
   pointer-events: auto;
   animation: toast-in var(--duration-slow) ease-out;
-  transition: opacity var(--duration-fast) ease;
+  transition: border-color var(--duration-fast) ease;
 }
 
 .toast:hover {
-  opacity: 0.88;
+  border-color: var(--toast-border, var(--border-strong));
 }
 
 .variantIcon {
@@ -95,6 +92,8 @@
 
 .message {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   line-height: var(--line-height-ui);
 }
@@ -160,5 +159,11 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
   }
 }

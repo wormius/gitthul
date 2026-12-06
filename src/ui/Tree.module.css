@@ -36,6 +36,7 @@
   align-items: center;
   width: 100%;
   padding-right: var(--space-3);
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
 }
 
@@ -44,8 +45,9 @@
 }
 
 .row[aria-selected='true'] {
+  box-shadow: inset 2px 0 0 var(--selection-edge);
   background-color: var(--surface-selected);
-  outline: 1px solid var(--text-accent);
+  outline: var(--border-width) solid var(--border-accent);
   outline-offset: -1px;
 }
 

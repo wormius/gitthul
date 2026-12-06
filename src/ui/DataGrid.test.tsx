@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { expectNoHoverShift } from '../test/noShift';
 import { useVirtualViewport } from '../test/virtualViewport';
@@ -179,6 +179,177 @@ describe('DataGrid', () => {
     const firstRow = screen.getAllByRole('row').at(-1);
 
     expect(headerRow?.style.gridTemplateColumns).toBe(firstRow?.style.gridTemplateColumns);
+  });
+
+  describe('mínimos preservados en paneles estrechos', () => {
+    const minimumColumns = columns.map((column) => ({
+      ...column,
+      minWidth: column.key === 'subject' ? 200 : 80,
+    }));
+    const viewport = () => screen.getAllByRole('rowgroup')[1]!;
+    const header = () => screen.getAllByRole('columnheader')[0]!.parentElement!;
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('mantiene las columnas legibles y sincroniza ambos sentidos del scroll', () => {
+      render(<Grid columns={minimumColumns} preserveMinimumWidths />);
+      expect(header().style.gridTemplateColumns).toBe('80px 200px 80px');
+      expect(screen.getAllByRole('row').at(-1)?.style.gridTemplateColumns).toBe('80px 200px 80px');
+      fireEvent.scroll(viewport(), { target: { scrollLeft: 90 } });
+      expect(header().scrollLeft).toBe(90);
+      fireEvent.scroll(header(), { target: { scrollLeft: 120 } });
+      expect(viewport().scrollLeft).toBe(120);
+    });
+
+    it('excluye el gutter del ancho disponible y mide la barra nativa para separar el grafo', () => {
+      const callbacks = new Map<Element, ResizeObserverCallback>();
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(private callback: ResizeObserverCallback) {}
+          observe(element: Element) {
+            callbacks.set(element, this.callback);
+          }
+          unobserve(element: Element) {
+            callbacks.delete(element);
+          }
+          disconnect() {}
+        },
+      );
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(390);
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(210);
+      try {
+        render(<Grid columns={minimumColumns} preserveMinimumWidths />);
+        act(() =>
+          callbacks.get(header())!(
+            [
+              {
+                target: header(),
+                contentRect: { width: 210 } as DOMRectReadOnly,
+                borderBoxSize: [],
+                contentBoxSize: [],
+                devicePixelContentBoxSize: [],
+              },
+            ],
+            {} as ResizeObserver,
+          ),
+        );
+        wheel(cells('subject')[0]!, { deltaX: 1000 });
+        // 360px de columnas - 200px útiles; no 150px por incluir el gutter de 10px.
+        expect(viewport().scrollLeft).toBe(160);
+        expect(header().scrollLeft).toBe(160);
+        expect(grid().parentElement!.style.getPropertyValue('--table-scrollbar-height')).toBe(
+          '10px',
+        );
+        expect(grid().parentElement!.style.getPropertyValue('--table-scrollbar-width')).toBe(
+          '10px',
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('navega con flechas, trackpad y Mayús+rueda sin salir de los límites', () => {
+      render(<Grid columns={minimumColumns} preserveMinimumWidths />);
+      viewport().focus();
+      fireEvent.keyDown(viewport(), { key: 'ArrowRight' });
+      expect(viewport().scrollLeft).toBe(40);
+      expect(header().scrollLeft).toBe(40);
+      expect(wheel(cells('subject')[0]!, { deltaX: 45 }).defaultPrevented).toBe(true);
+      expect(viewport().scrollLeft).toBe(85);
+      expect(wheel(cells('subject')[0]!, { deltaY: 300, shiftKey: true }).defaultPrevented).toBe(
+        true,
+      );
+      expect(viewport().scrollLeft).toBe(160);
+      expect(header().scrollLeft).toBe(160);
+      expect(wheel(cells('subject')[0]!, { deltaX: 20 }).defaultPrevented).toBe(false);
+      fireEvent.keyDown(viewport(), { key: 'ArrowLeft' });
+      expect(viewport().scrollLeft).toBe(120);
+      expect(wheel(cells('subject')[0]!, { deltaX: -300 }).defaultPrevented).toBe(true);
+      expect(viewport().scrollLeft).toBe(0);
+      expect(wheel(cells('subject')[0]!, { deltaX: -10 }).defaultPrevented).toBe(false);
+      // Al volver al inicio reaparece la barra propia del grafo y conserva
+      // su gesto independiente, aunque su nodo se haya desmontado fuera de vista.
+      expect(wheel(graphScroller(), { deltaY: 16 }).defaultPrevented).toBe(true);
+      expectGraphOffset(16);
+      expect(viewport().scrollLeft).toBe(0);
+    });
+
+    it('conserva la rueda vertical, zoom y desplazamiento independiente del grafo', () => {
+      render(<Grid columns={minimumColumns} preserveMinimumWidths />);
+      expect(wheel(cells('subject')[0]!, { deltaY: 100 }).defaultPrevented).toBe(false);
+      expect(wheel(cells('subject')[0]!, { deltaX: 100, ctrlKey: true }).defaultPrevented).toBe(
+        false,
+      );
+      expect(wheel(cells('graph')[0]!, { deltaX: 16 }).defaultPrevented).toBe(true);
+      expectGraphOffset(16);
+      expect(viewport().scrollLeft).toBe(0);
+      expect(header().scrollLeft).toBe(0);
+    });
+
+    it('no toma las teclas de edición, selección, composición ni separadores', () => {
+      render(
+        <DataGrid
+          columns={minimumColumns}
+          preserveMinimumWidths
+          label="Commits de gitthul"
+          rowCount={1}
+        >
+          <div role="rowgroup" tabIndex={0}>
+            <input aria-label="Mensaje WIP" />
+            <textarea aria-label="Descripción WIP" />
+            <div contentEditable suppressContentEditableWarning>
+              Nombre de rama
+            </div>
+          </div>
+        </DataGrid>,
+      );
+      for (const target of [
+        screen.getByRole('textbox', { name: 'Mensaje WIP' }),
+        screen.getByRole('textbox', { name: 'Descripción WIP' }),
+        screen.getByText('Nombre de rama'),
+        screen.getByRole('separator', { name: 'Ancho de la columna del mensaje' }),
+      ]) {
+        target.focus();
+        fireEvent.keyDown(target, { key: 'ArrowRight' });
+        expect(viewport().scrollLeft).toBe(0);
+      }
+      viewport().focus();
+      for (const modifier of [
+        { ctrlKey: true },
+        { metaKey: true },
+        { shiftKey: true },
+        { isComposing: true },
+      ]) {
+        fireEvent.keyDown(viewport(), { key: 'ArrowRight', ...modifier });
+        expect(viewport().scrollLeft).toBe(0);
+      }
+    });
+
+    it('reajusta el offset al ocultar columnas y mantiene el comportamiento anterior por defecto', () => {
+      const view = render(<Grid columns={minimumColumns} preserveMinimumWidths />);
+      wheel(cells('subject')[0]!, { deltaX: 160 });
+      view.rerender(
+        <Grid columns={minimumColumns} preserveMinimumWidths hidden={new Set(['sha'])} />,
+      );
+      expect(viewport().scrollLeft).toBe(80);
+      expect(header().scrollLeft).toBe(80);
+      view.rerender(<Grid columns={minimumColumns} />);
+      expect(viewport().scrollLeft).toBe(0);
+      expect(header().scrollLeft).toBe(0);
+      const total = header()
+        .style.gridTemplateColumns.split(' ')
+        .reduce((sum, width) => sum + parseFloat(width), 0);
+      expect(total).toBeCloseTo(200);
+      expect(wheel(cells('subject')[0]!, { deltaX: 100 }).defaultPrevented).toBe(false);
+    });
   });
 
   it('las flechas cambian el ancho de una columna sin ratón', () => {

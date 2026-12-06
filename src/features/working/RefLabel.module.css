@@ -13,7 +13,7 @@
   color: var(--ref-color, var(--text-secondary));
   background-color: var(--ref-color, var(--surface-raised));
   border: var(--border-width) solid var(--ref-color, var(--border-subtle));
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   font-size: var(--text-xs);
   white-space: nowrap;
   cursor: default;

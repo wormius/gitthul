@@ -9,6 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type RefObject,
+  type CSSProperties,
 } from 'react';
 
 import { ContextMenu } from './ContextMenu';
@@ -56,6 +57,8 @@ interface DataGridProps {
   onColumnScrollChange?: (offset: number) => void;
   /** Señala los lados con contenido oculto de la columna con scroll propio. */
   columnOverflowIndicator?: 'sawtooth';
+  /** Conserva los mínimos y desplaza la tabla horizontalmente cuando no caben. */
+  preserveMinimumWidths?: boolean;
   /**
    * El cuerpo. Normalmente una `VirtualList` con `semantics="rowgroup"` que
    * pinta `DataGridRow`, para que la tabla siga siendo una tabla en el árbol
@@ -70,6 +73,10 @@ const COLUMN_SCROLL_STEP = 40;
 const WHEEL_LINE_WIDTH = 16;
 const MAX_WHEEL_STEP = 24;
 const SCROLL_EDGE_TOLERANCE = 0.5;
+
+function setHorizontalScroll(element: HTMLElement, offset: number) {
+  if (element.scrollLeft !== offset) element.scrollLeft = offset;
+}
 
 /**
  * Tabla de columnas redimensionables con la cabecera fuera del scroll.
@@ -97,6 +104,7 @@ export function DataGrid({
   columnScroll,
   onColumnScrollChange,
   columnOverflowIndicator,
+  preserveMinimumWidths = false,
   children,
   className,
 }: DataGridProps) {
@@ -128,6 +136,8 @@ export function DataGrid({
 
   const [ownHidden, setOwnHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [ownScroll, setOwnScroll] = useState(0);
+  const [requestedTableScroll, setTableScroll] = useState(0);
+  const [tableScrollbars, setTableScrollbars] = useState({ width: 0, height: 0 });
 
   const hiddenKeys = hidden ?? ownHidden;
   const requestedScroll = columnScroll ?? ownScroll;
@@ -159,20 +169,28 @@ export function DataGrid({
         ? null
         : new ResizeObserver((entries) => {
             const entry = entries[0];
-            if (entry) setAvailableWidth(entry.contentRect.width);
+            // contentRect puede incluir el gutter reservado. El ancho útil
+            // debe coincidir con el viewport para alcanzar toda la última celda.
+            if (entry) setAvailableWidth(header.clientWidth || entry.contentRect.width);
           });
     observer?.observe(header);
     return () => observer?.disconnect();
   }, []);
 
   const fitted = useMemo(
-    () => fitColumnWidths(visible, widthOf, availableWidth),
-    [visible, widthOf, availableWidth],
+    () => fitColumnWidths(visible, widthOf, availableWidth, preserveMinimumWidths),
+    [visible, widthOf, availableWidth, preserveMinimumWidths],
   );
   const effectiveWidthOf = useCallback(
     (key: string) => fitted[key] ?? widthOf(key),
     [fitted, widthOf],
   );
+  const tableWidth = visible.reduce((sum, column) => sum + effectiveWidthOf(column.key), 0);
+  const tableScroll = preserveMinimumWidths
+    ? Math.min(requestedTableScroll, Math.max(0, tableWidth - availableWidth))
+    : 0;
+  if (tableScroll !== requestedTableScroll) setTableScroll(tableScroll);
+  const tableOverflows = preserveMinimumWidths && availableWidth > 0 && tableWidth > availableWidth;
 
   const scrollable = visible.find((column) => column.contentWidth !== undefined);
   const scrollableKey = scrollable?.key;
@@ -190,6 +208,9 @@ export function DataGrid({
         .slice(0, visible.indexOf(scrollable))
         .reduce((left, column) => left + effectiveWidthOf(column.key), 0)
     : 0;
+  const columnVisible =
+    columnStart + columnWidth > tableScroll &&
+    (availableWidth === 0 || columnStart < tableScroll + availableWidth);
 
   useLayoutEffect(() => {
     appliedScroll.current = scrollOffset;
@@ -237,7 +258,103 @@ export function DataGrid({
     // que realmente mueve esta columna, conservando rueda vertical y zoom.
     body.addEventListener('wheel', wheel, { passive: false });
     return () => body.removeEventListener('wheel', wheel);
-  }, [changeColumnScroll, columnWidth, maxScroll, scrollableKey]);
+  }, [changeColumnScroll, columnWidth, maxScroll, scrollableKey, columnVisible]);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const header = headerRef.current;
+    if (!body || !header) return;
+    // El viewport conserva la barra vertical junto al borde del panel; sólo el
+    // lienzo de filas se ensancha. La cabecera sigue ambos sentidos del scroll,
+    // incluido el que provoca enfocar un separador que estaba fuera de vista.
+    const viewport = body.querySelector<HTMLElement>(':scope > [role="rowgroup"]') ?? body;
+    if (!preserveMinimumWidths) {
+      setHorizontalScroll(viewport, 0);
+      setHorizontalScroll(header, 0);
+      return;
+    }
+    viewport.classList.add(styles.horizontalViewport!);
+    const previousTabIndex = viewport.getAttribute('tabindex');
+    if (previousTabIndex === null) viewport.setAttribute('tabindex', '0');
+    // `scrollbar-width: thin` depende del navegador; no equivale a --space-2.
+    // Medir la barra real evita que el control del grafo se monte encima.
+    const measureScrollbar = () => {
+      const height =
+        viewport.clientHeight > 0 ? Math.max(0, viewport.offsetHeight - viewport.clientHeight) : 0;
+      const width =
+        viewport.clientWidth > 0 ? Math.max(0, viewport.offsetWidth - viewport.clientWidth) : 0;
+      setTableScrollbars((previous) =>
+        previous.height === height && previous.width === width ? previous : { width, height },
+      );
+    };
+    measureScrollbar();
+    const viewportObserver =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measureScrollbar);
+    viewportObserver?.observe(viewport);
+    const maximum = Math.max(0, tableWidth - (viewport.clientWidth || availableWidth));
+    const synchronize = (offset: number) => {
+      const next = Math.min(maximum, Math.max(0, offset));
+      setHorizontalScroll(viewport, next);
+      setHorizontalScroll(header, next);
+      setTableScroll((previous) => (previous === next ? previous : next));
+    };
+    const bodyScroll = () => synchronize(viewport.scrollLeft);
+    const headerScroll = () => synchronize(header.scrollLeft);
+    const wheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      if (!event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) return;
+      const delta = event.deltaX || (event.shiftKey ? event.deltaY : 0);
+      const unit =
+        event.deltaMode === 1 ? WHEEL_LINE_WIDTH : event.deltaMode === 2 ? availableWidth : 1;
+      const next = Math.min(maximum, Math.max(0, viewport.scrollLeft + delta * unit));
+      if (next === viewport.scrollLeft) return;
+      event.preventDefault();
+      synchronize(next);
+    };
+    const keyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      // La lista conserva selección, activación y edición. Sólo las flechas
+      // horizontales dirigidas a su propio viewport desplazan la tabla.
+      if (event.target !== viewport || document.activeElement !== viewport) return;
+      const delta =
+        event.key === 'ArrowLeft'
+          ? -COLUMN_SCROLL_STEP
+          : event.key === 'ArrowRight'
+            ? COLUMN_SCROLL_STEP
+            : 0;
+      if (!delta) return;
+      const next = Math.min(maximum, Math.max(0, viewport.scrollLeft + delta));
+      if (next === viewport.scrollLeft) return;
+      event.preventDefault();
+      synchronize(next);
+    };
+    synchronize(viewport.scrollLeft);
+    viewport.addEventListener('scroll', bodyScroll);
+    header.addEventListener('scroll', headerScroll);
+    // En el cuerpo se ejecuta después del scroll propio del grafo: un gesto
+    // consumido por esa columna nunca desplaza también la tabla completa.
+    body.addEventListener('wheel', wheel, { passive: false });
+    header.addEventListener('wheel', wheel, { passive: false });
+    body.addEventListener('keydown', keyDown);
+    return () => {
+      viewportObserver?.disconnect();
+      viewport.removeEventListener('scroll', bodyScroll);
+      header.removeEventListener('scroll', headerScroll);
+      body.removeEventListener('wheel', wheel);
+      header.removeEventListener('wheel', wheel);
+      body.removeEventListener('keydown', keyDown);
+      viewport.classList.remove(styles.horizontalViewport!);
+      if (previousTabIndex === null) viewport.removeAttribute('tabindex');
+    };
+  }, [preserveMinimumWidths, tableWidth, availableWidth, changeColumnScroll, columnVisible]);
 
   const layout: DataGridLayout = useMemo(
     () => ({
@@ -268,6 +385,7 @@ export function DataGrid({
             return applied.current[key] ?? candidate.width;
           },
           available,
+          preserveMinimumWidths,
         );
         applied.current = {
           ...applied.current,
@@ -292,7 +410,7 @@ export function DataGrid({
         }
       }
     },
-    [store, storageId, visible, availableWidth],
+    [store, storageId, visible, availableWidth, preserveMinimumWidths],
   );
 
   const toggleHidden = (key: string) => {
@@ -377,9 +495,24 @@ export function DataGrid({
   return (
     <DataGridContext value={layout}>
       <div
-        className={[styles.grid, scrollable ? styles.columnScrollable : '', className]
+        className={[
+          styles.grid,
+          scrollable ? styles.columnScrollable : '',
+          preserveMinimumWidths ? styles.minimumWidths : '',
+          className,
+        ]
           .filter(Boolean)
           .join(' ')}
+        style={
+          preserveMinimumWidths
+            ? ({
+                '--grid-content-width': `${String(tableWidth)}px`,
+                '--table-scrollbar-height': `${String(tableScrollbars.height)}px`,
+                '--table-scrollbar-width': `${String(tableScrollbars.width)}px`,
+              } as CSSProperties)
+            : undefined
+        }
+        data-table-overflow={tableOverflows ? '' : undefined}
       >
         <div
           role="grid"
@@ -405,19 +538,19 @@ export function DataGrid({
               (hiddenAtStart || hiddenAtEnd) && (
                 <div
                   className={styles.columnClipping}
-                  style={{ left: columnStart, width: columnWidth }}
+                  style={{ left: columnStart - tableScroll, width: columnWidth }}
                   aria-hidden="true"
                 >
                   {hiddenAtStart && <ClippedColumnEdge side="start" />}
                   {hiddenAtEnd && <ClippedColumnEdge side="end" />}
                 </div>
               )}
-            {scrollable && maxScroll > SCROLL_EDGE_TOLERANCE && (
+            {scrollable && maxScroll > SCROLL_EDGE_TOLERANCE && columnVisible && (
               <ColumnScrollbar
                 trackRef={columnScrollerRef}
                 controlsId={bodyId}
                 label={columnScrollLabel}
-                left={columnStart}
+                left={columnStart - tableScroll}
                 width={columnWidth}
                 contentWidth={scrollable.contentWidth!}
                 offset={scrollOffset}

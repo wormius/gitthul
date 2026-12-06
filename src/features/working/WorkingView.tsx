@@ -31,6 +31,8 @@ import { Button } from '@ui/Button';
 import { IconButton } from '@ui/IconButton';
 import { SplitPane } from '@ui/SplitPane';
 
+import { initialWorkingRatios } from './workingLayout';
+
 import { BranchNameDialog } from './BranchNameDialog';
 import { CommitDetails } from './CommitDetails';
 import { CommitSequenceDialog } from './CommitSequenceDialog';
@@ -116,6 +118,7 @@ function resolutionOperationKey(
  * cuando una de ellas devuelve referencias nuevas.
  */
 export function WorkingView({ base }: WorkingViewProps) {
+  const [initialRatios] = useState(() => initialWorkingRatios(window.innerWidth));
   const repoName = useRepositoryName(base.repoId, base.repoName);
   const searchNavigation = useShellStore((state) => state.searchNavigation);
   useEffect(() => {
@@ -1440,7 +1443,7 @@ export function WorkingView({ base }: WorkingViewProps) {
       <SplitPane
         label={t('working.split.refsLabel')}
         storageId="working.split"
-        defaultRatio={0.18}
+        defaultRatio={initialRatios.refs}
         minFirst={200}
         minSecond={640}
         collapsible="first"
@@ -1463,7 +1466,7 @@ export function WorkingView({ base }: WorkingViewProps) {
           <SplitPane
             label={t('working.split.detailsLabel')}
             storageId="working.details"
-            defaultRatio={0.72}
+            defaultRatio={initialRatios.details}
             minFirst={440}
             minSecond={280}
             collapsible="second"
@@ -1679,6 +1682,7 @@ function WorkingDialogHost({
     case 'deleteBranch':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.deleteBranch.title', { branch: dialog.branch })}
           description={t('working.dialog.deleteBranch.description', { branch: dialog.branch })}
           confirmLabel={t('working.dialog.deleteBranch.confirm', { branch: dialog.branch })}
@@ -1692,6 +1696,7 @@ function WorkingDialogHost({
     case 'deleteTag':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.deleteTag.title', { tag: dialog.tag })}
           description={t('working.dialog.deleteTag.description', { tag: dialog.tag })}
           confirmLabel={t('working.dialog.deleteTag.confirm', { tag: dialog.tag })}
@@ -1743,6 +1748,7 @@ function WorkingDialogHost({
     case 'removeRemote':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.remote.removeTitle', { remote: dialog.remote.name })}
           description={t('working.dialog.remote.removeDescription', {
             remote: dialog.remote.name,
@@ -1758,6 +1764,7 @@ function WorkingDialogHost({
     case 'removeWorktree':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.removeWorktree.title', { worktree: dialog.name })}
           description={t('working.dialog.removeWorktree.description', { path: dialog.path })}
           confirmLabel={t('working.dialog.removeWorktree.confirm', { worktree: dialog.name })}
@@ -1816,6 +1823,7 @@ function WorkingDialogHost({
     case 'discardAll':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.staging.discardAll')}
           description={t('working.dialog.discardAll.description', { count: dialog.count })}
           confirmLabel={t('working.staging.discardAll')}
@@ -1829,6 +1837,7 @@ function WorkingDialogHost({
       const paths = dialog.targets.map((target) => target.path);
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.discard.title', { count: paths.length })}
           description={t('working.dialog.discard.description', {
             files: paths.join(', '),
@@ -1845,6 +1854,7 @@ function WorkingDialogHost({
     case 'discardLines':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.discardLines.title', {
             count: dialog.request.lines?.length ?? 0,
             path: dialog.request.path,
@@ -1866,6 +1876,7 @@ function WorkingDialogHost({
     case 'dropStash':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.dropStash.title', { stash: stashName(dialog.stash) })}
           description={t('working.dialog.dropStash.description', { index: dialog.stash.index })}
           confirmLabel={t('working.dialog.dropStash.confirm', { stash: stashName(dialog.stash) })}

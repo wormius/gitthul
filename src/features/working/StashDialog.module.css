@@ -5,7 +5,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--surface-scrim);
+  background: var(--scrim);
 }
 
 .panel {
@@ -13,8 +13,11 @@
   flex-direction: column;
   gap: var(--space-4);
   width: 360px;
+  max-height: calc(100dvh - var(--space-7));
+  overflow-y: auto;
   max-width: 90vw;
   padding: var(--space-5);
+  border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
   box-shadow: var(--shadow-overlay);
@@ -22,7 +25,7 @@
 
 .title {
   margin: 0;
-  font-size: var(--text-base);
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--text-primary);
 }

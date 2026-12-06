@@ -1,6 +1,6 @@
 .divider {
   flex: none;
-  background-color: var(--border-subtle);
+  background-color: var(--border-hairline);
 }
 
 .horizontal {

@@ -29,6 +29,7 @@ interface CommitRowProps {
   index: number;
   selected: boolean;
   dateFormat: Intl.DateTimeFormat;
+  displayDateFormat?: Intl.DateTimeFormat;
   graph: GraphColumn;
   /** Las ramas y tags de esta fila, una por referencia real. */
   labels: readonly RefLabelItem[];
@@ -57,6 +58,7 @@ export function CommitRow({
   index,
   selected,
   dateFormat,
+  displayDateFormat = dateFormat,
   graph,
   labels,
   menu,
@@ -133,7 +135,11 @@ export function CommitRow({
           />
         </DataGridCell>
         <DataGridCell columnKey="author">{null}</DataGridCell>
-        <DataGridCell columnKey="date">{dateFormat.format(stash.createdAt)}</DataGridCell>
+        <DataGridCell columnKey="date">
+          <span className={styles.metadata} title={dateFormat.format(stash.createdAt)}>
+            {displayDateFormat.format(stash.createdAt)}
+          </span>
+        </DataGridCell>
         <DataGridCell columnKey="sha">
           <code className={styles.sha}>{shortSha(stash.sha)}</code>
         </DataGridCell>
@@ -155,14 +161,21 @@ export function CommitRow({
         />
       </DataGridCell>
       <DataGridCell columnKey="subject">
-        <span className={styles.subject}>{commit.summary}</span>
+        <span className={styles.subject} title={commit.summary}>
+          {commit.summary}
+        </span>
       </DataGridCell>
-      <DataGridCell columnKey="author">{commit.author.name}</DataGridCell>
+      <DataGridCell columnKey="author">
+        <span className={styles.metadata} title={commit.author.name}>
+          {commit.author.name}
+        </span>
+      </DataGridCell>
       <DataGridCell columnKey="date">
         <span
+          className={styles.metadata}
           title={`${t('working.commitDetails.authoredAt')}: ${dateFormat.format(commit.authoredAt)}\n${t('working.commitDetails.committedAt')}: ${dateFormat.format(commit.committedAt)}`}
         >
-          {dateFormat.format(commit.committedAt)}
+          {displayDateFormat.format(commit.committedAt)}
         </span>
       </DataGridCell>
       <DataGridCell columnKey="sha">

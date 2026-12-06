@@ -16,6 +16,13 @@
   white-space: nowrap;
 }
 
+.metadata {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sha {
   font-family: var(--font-family-code);
   font-size: var(--code-size-sm);

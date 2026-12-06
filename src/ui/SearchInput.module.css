@@ -9,6 +9,7 @@
   background-color: var(--surface-sunken);
   border: var(--border-width) solid var(--border-subtle);
   border-radius: var(--radius-md);
+  transition: border-color var(--duration-fast) ease;
 }
 
 .wrapper:hover:not([data-disabled]):not(:focus-within) {
@@ -23,7 +24,7 @@
 
 .wrapper[data-disabled] {
   background-image: var(--disabled-pattern);
-  opacity: var(--disabled-opacity);
+  background-color: var(--surface-raised);
 }
 
 .icon {
@@ -109,4 +110,8 @@
   font-size: var(--text-xs);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.wrapper[data-disabled] .input {
+  color: var(--text-disabled);
 }

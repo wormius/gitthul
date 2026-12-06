@@ -2,6 +2,8 @@
 
 Estas guías explican cómo utilizar GitThul y qué efectos tienen sus acciones.
 
+- [Apariencia y espacio de trabajo](apariencia-y-espacio.md): paletas, tamaños,
+  paneles ajustables y ramas organizadas por carpetas.
 - [Instalación y acceso desde el escritorio](instalacion.md): preparar las
   dependencias, comprobar Git y SSH, instalar el paquete de tu sistema e integrar
   un AppImage en Linux.

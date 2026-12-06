@@ -134,6 +134,7 @@ export function CollapsibleRail({
           <IconButton
             icon={<ChevronIcon pointing="right" />}
             aria-label={expandLabel}
+            data-pane-control=""
             size="sm"
             onClick={toggle}
           />
@@ -189,6 +190,7 @@ export function CollapsibleRail({
           <IconButton
             icon={<ChevronIcon pointing="left" />}
             aria-label={collapseLabel}
+            data-pane-control=""
             onClick={toggle}
           />
         </div>
@@ -201,6 +203,7 @@ export function CollapsibleRail({
             <IconButton
               icon={<ChevronIcon pointing="left" />}
               aria-label={collapseLabel}
+              data-pane-control=""
               onClick={toggle}
             />
           </div>
