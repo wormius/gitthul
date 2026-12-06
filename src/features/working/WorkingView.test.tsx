@@ -9,6 +9,7 @@ import { App } from '@app/App';
 import { PortsContext } from '@app/PortsContext';
 import { restoreShellSession, useShellStore } from '@app/shellStore';
 import { NO_LATENCY } from '@core/adapters/mock/latency';
+import * as fixtureWorld from '@core/adapters/mock/fixture/world';
 import { createMockGitPort } from '@core/adapters/mock/mockGitPort';
 import { createMockSystemPort } from '@core/adapters/mock/mockSystemPort';
 import { createMockLibraryPort } from '@core/adapters/mock/mockLibraryPort';
@@ -1873,8 +1874,138 @@ describe('WorkingView', () => {
     expect(repoId).toBe('gitthul');
     expect(shas).toHaveLength(1);
     expect(shas?.[0]?.slice(0, 7)).toBe(short);
-    expect(options?.precondition).toEqual({ targetRef: 'main', targetOid: expectedHead });
+    expect(options).toEqual({ precondition: { targetRef: 'main', targetOid: expectedHead } });
   });
+
+  it('un cherry-pick sin commit muestra el nuevo staging sin esperar al watcher', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const id = 'dotfiles';
+    const target = 'prueba';
+    const candidates = (await ports.git.readCommits(id, { start: 'main', limit: 5 })).commits;
+    const source = candidates.find(({ parents }) => parents.length === 1);
+    const parent = source?.parents[0];
+    if (!source || !parent) throw new Error('El fixture debe contener un commit simple');
+    await ports.git.createBranch(id, target, { kind: 'commit', sha: parent });
+    await ports.git.checkout(id, { kind: 'branch', name: target });
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    const cherryPick = vi.spyOn(ports.git, 'cherryPick');
+
+    renderApp(ports);
+    await openRepo(user, '/home/example/dotfiles');
+    const grid = await screen.findByRole('grid', { name: 'Commits de dotfiles' });
+    const shaLabel = shortSha(source.sha);
+    const row = (await within(grid).findByText(shaLabel)).closest('[role="row"]');
+    if (!row) throw new Error('La tabla no montó el commit solicitado');
+    fireEvent.contextMenu(row);
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: `Hacer cherry-pick de ${shaLabel} sobre ${target}`,
+      }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.click(
+      await within(dialog).findByRole('checkbox', { name: 'Aplicar sin hacer commit' }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Aplicar al staging' }));
+
+    expect(await screen.findByText('Cherry-pick sin commit completado')).toBeVisible();
+    expect(cherryPick).toHaveBeenCalledExactlyOnceWith(id, [source.sha], {
+      precondition: { targetRef: target, targetOid: parent },
+      noCommit: true,
+    });
+    expect((await ports.git.readRefs(id)).head.sha).toBe(parent);
+    expect((await ports.git.readStatus(id)).staged.length).toBeGreaterThan(0);
+    expect(screen.getByRole('region', { name: 'Staging' })).toBeVisible();
+    expect(screen.getByRole('button', { name: `Hacer commit en ${target}` })).toBeVisible();
+  });
+
+  it.each([false, true])(
+    'cierra la resolución del cherry-pick desde Resolver (quedan commits: %s)',
+    async (hasPendingCommits) => {
+      const user = userEvent.setup();
+      const world = fixtureWorld.buildWorld();
+      const repo = world.repos.get('gitthul')!;
+      const template = repo.history.commits[0]!;
+      const commits = [
+        { ...template, sha: 'base', parents: [] },
+        { ...template, sha: 'ours', parents: ['base'] },
+        { ...template, sha: 'picked', parents: ['base'] },
+        { ...template, sha: 'next', parents: ['picked'] },
+      ];
+      const file = { path: 'conflicto.png', binary: true, insertions: 0, deletions: 0 };
+      const mockWorld = vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+        ...world,
+        repos: new Map(world.repos).set('gitthul', {
+          ...repo,
+          refs: { ...repo.refs, head: { ...repo.refs.head, sha: 'ours' } },
+          history: {
+            ...repo.history,
+            commits: [...commits].reverse(),
+            byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+            filesBySha: new Map([
+              ['base', [{ ...file, change: 'added' }]],
+              ['ours', [{ ...file, change: 'modified' }]],
+              ['picked', [{ ...file, change: 'modified' }]],
+              [
+                'next',
+                [
+                  {
+                    path: 'pendiente.txt',
+                    change: 'added',
+                    binary: false,
+                    insertions: 2,
+                    deletions: 0,
+                  },
+                ],
+              ],
+            ]),
+          },
+          status: { staged: [], unstaged: [], conflicted: [], clean: true },
+          staging: new Map(),
+        }),
+      });
+      const ports = makePorts();
+      try {
+        const selected = hasPendingCommits ? ['picked', 'next'] : ['picked'];
+        await expect(
+          ports.git.cherryPick('gitthul', selected, { noCommit: true }),
+        ).rejects.toMatchObject({
+          code: 'cherryPick.conflict',
+        });
+      } finally {
+        mockWorld.mockRestore();
+      }
+      const continueOperation = vi.spyOn(ports.git, 'continueOperation');
+
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      await screen.findByText('Se detectó 1 archivo en conflicto');
+      const actionLabel = hasPendingCommits
+        ? 'Aplicar commits pendientes'
+        : 'Finalizar y dejar en staging';
+      expect(screen.getByRole('button', { name: actionLabel })).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+      await screen.findByText('Todos los conflictos están resueltos');
+      expect(screen.queryByText(/Cherry-pick sin commit de .* en curso/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Continuar sin hacer commit' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Abortar cherry-pick sin commit' })).toBeVisible();
+      expect(
+        screen.queryAllByRole('button', { name: 'Conservar el staging y omitir lo pendiente' }),
+      ).toHaveLength(hasPendingCommits ? 1 : 0);
+
+      await user.click(screen.getByRole('button', { name: actionLabel }));
+      expect(await screen.findByRole('region', { name: 'Staging' })).toBeVisible();
+      expect(continueOperation).toHaveBeenCalledExactlyOnceWith('gitthul');
+      expect((await ports.git.readRefs('gitthul')).head.sha).toBe('ours');
+      expect(
+        (await ports.git.readStatus('gitthul')).staged.some(({ path }) => path === 'pendiente.txt'),
+      ).toBe(hasPendingCommits);
+    },
+  );
 
   it('confirmar revert conserva el SHA y la punta de main que mostró el diálogo', async () => {
     const user = userEvent.setup();
@@ -1894,6 +2025,7 @@ describe('WorkingView', () => {
     fireEvent.contextMenu(commitRow);
     await user.click(await screen.findByRole('menuitem', { name: `Revertir ${short} en main` }));
     const dialog = await screen.findByRole('dialog', { name: 'Revertir 1 commits en main' });
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     const confirm = within(dialog).getByRole('button', { name: 'Revertir 1 commits en main' });
     await waitFor(() => expect(confirm).toBeEnabled());
     await user.click(confirm);
@@ -1906,7 +2038,7 @@ describe('WorkingView', () => {
     expect(options?.precondition).toEqual({ targetRef: 'main', targetOid: expectedHead });
   });
 
-  it('un merge exige elegir padre y entrega esa línea principal al cherry-pick', async () => {
+  it('un merge conserva la línea principal al pedir cherry-pick sin commit', async () => {
     const user = userEvent.setup();
     const ports = makePorts();
     const merge = (await ports.git.readCommits('gitthul', { limit: 20 })).commits.find(isMerge);
@@ -1927,16 +2059,17 @@ describe('WorkingView', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Hacer cherry-pick de 1 commits sobre main',
     });
-    const confirm = within(dialog).getByRole('button', {
-      name: 'Hacer cherry-pick de 1 commits sobre main',
-    });
+    await user.click(
+      await within(dialog).findByRole('checkbox', { name: 'Aplicar sin hacer commit' }),
+    );
+    const confirm = within(dialog).getByRole('button', { name: 'Aplicar al staging' });
     expect(confirm).toBeDisabled();
 
     await user.click(await within(dialog).findByRole('radio', { name: /^Padre 2 ·/ }));
     await user.click(confirm);
 
     await waitFor(() => expect(cherryPick).toHaveBeenCalledOnce());
-    expect(cherryPick.mock.calls[0]?.[2]?.mainline).toBe(2);
+    expect(cherryPick.mock.calls[0]?.[2]).toMatchObject({ mainline: 2, noCommit: true });
   });
 
   it('confirmar reset conserva la rama y el estado que mostró el diálogo', async () => {
@@ -4358,6 +4491,87 @@ describe('WorkingView', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('lanza una autoresolución por operación y conserva los reintentos sin watcher', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const id = 'bitacora';
+    const firstReply = loadingGate();
+    const secondReply = loadingGate();
+    const initial = await ports.git.readStatus(id);
+    const readRepository = ports.git.readRepository.bind(ports.git);
+    const readStatus = ports.git.readStatus.bind(ports.git);
+    const subsequentSha = 'b'.repeat(40);
+    let nextCommit = false;
+
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    vi.spyOn(ports.git, 'readRepository').mockImplementation(async (repoId, query) => {
+      const repository = await readRepository(repoId, query);
+      return {
+        ...repository,
+        operation: {
+          kind: 'cherryPick',
+          noCommit: true,
+          source: nextCommit ? 'segundo' : 'primero',
+          target: 'main',
+          sha: nextCommit ? subsequentSha : 'a'.repeat(40),
+        },
+      };
+    });
+    vi.spyOn(ports.git, 'readStatus').mockImplementation(async (repoId, query) =>
+      nextCommit ? { ...initial } : readStatus(repoId, query),
+    );
+    vi.spyOn(ports.git, 'continueOperation').mockImplementation(() => {
+      nextCommit = true;
+      return Promise.reject(
+        new GitOperationError('cherryPick.conflict', {
+          sha: subsequentSha,
+          target: 'main',
+          count: initial.conflicted.length,
+        }),
+      );
+    });
+    const result = { resolved: [], status: { ...initial } };
+    const auto = vi
+      .spyOn(ports.git, 'autoResolve')
+      .mockImplementationOnce(async () => {
+        await firstReply.promise;
+        return result;
+      })
+      .mockResolvedValueOnce({ ...result, status: { ...initial } })
+      .mockImplementationOnce(async () => {
+        await secondReply.promise;
+        return { ...result, status: { ...initial } };
+      })
+      .mockResolvedValue(result);
+
+    renderApp(ports);
+    await openRepo(user, BITACORA_PATH);
+    await screen.findByText('Cherry-pick sin commit de primero sobre main en curso');
+    expect(auto).toHaveBeenCalledTimes(1);
+    await act(() => {
+      firstReply.resolve();
+      return firstReply.promise;
+    });
+    expect(auto).toHaveBeenCalledTimes(1);
+
+    act(() => useResolveStore.getState().requestAuto());
+    await waitFor(() => expect(auto).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+    const continueButton = await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Continuar sin hacer commit' });
+      expect(button).toBeEnabled();
+      return button;
+    });
+    await user.click(continueButton);
+    await screen.findByText('Cherry-pick sin commit de segundo sobre main en curso');
+    expect(auto).toHaveBeenCalledTimes(3);
+    await act(() => {
+      secondReply.resolve();
+      return secondReply.promise;
+    });
+    expect(auto).toHaveBeenCalledTimes(3);
+  });
+
   it('permite alternar los conflictos entre lista y árbol', async () => {
     const user = userEvent.setup();
 
@@ -4474,6 +4688,73 @@ describe('WorkingView', () => {
       ).toHaveLength(1);
     });
   });
+
+  it.each(['continuar', 'omitir', 'reintentar'] as const)(
+    'Resolver permite %s lo pendiente del cherry-pick sin commit',
+    async (choice) => {
+      const user = userEvent.setup();
+      const ports = makePorts();
+      const id = 'bitacora';
+      const originalHead = (await ports.git.readRefs(id)).head;
+      const readRepository = ports.git.readRepository.bind(ports.git);
+      const leaveStaged = ports.git.quitOperation.bind(ports.git);
+      vi.spyOn(ports.git, 'readRepository').mockImplementation(async (repoId, query) => {
+        const repository = await readRepository(repoId, query);
+        const operation = repository.operation;
+        return operation.kind === 'merge'
+          ? {
+              ...repository,
+              operation: {
+                ...operation,
+                kind: 'cherryPick',
+                noCommit: true,
+                pendingCommitCount: 1,
+              },
+            }
+          : repository;
+      });
+      const advance = vi.spyOn(ports.git, 'continueOperation').mockImplementation(leaveStaged);
+      const quit = vi.spyOn(ports.git, 'quitOperation');
+      const readStatus = vi.spyOn(ports.git, 'readStatus');
+      vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+      renderApp(ports);
+
+      await openRepo(user, BITACORA_PATH);
+      await screen.findByRole('button', { name: 'Abortar cherry-pick sin commit' });
+      const skipLabel = 'Conservar el staging y omitir lo pendiente';
+      expect(screen.getByRole('button', { name: skipLabel })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+
+      if (choice !== 'omitir') {
+        const applyPending = () =>
+          screen.getByRole('button', { name: 'Aplicar commits pendientes' });
+        await waitFor(() => expect(applyPending()).toBeEnabled());
+        if (choice === 'reintentar') {
+          advance.mockRejectedValueOnce(new GitOperationError('unknown', {}));
+          const readsBefore = readStatus.mock.calls.length;
+          await user.click(applyPending());
+          expect(await screen.findByText('La operación de Git falló')).toBeVisible();
+          expect(readStatus.mock.calls.length).toBeGreaterThan(readsBefore);
+          await waitFor(() => expect(useWorkingStore.getState().pendingWrites).toBe(0));
+          expect(
+            screen.getByRole('button', { name: 'Abortar cherry-pick sin commit' }),
+          ).toBeVisible();
+        }
+        await user.click(applyPending());
+        expect(await screen.findByText('Cherry-pick sin commit completado')).toBeVisible();
+        expect(advance.mock.calls).toEqual(choice === 'reintentar' ? [[id], [id]] : [[id]]);
+        expect(quit).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(screen.getByRole('button', { name: skipLabel })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: skipLabel }));
+        await waitFor(() => expect(quit).toHaveBeenCalledExactlyOnceWith(id));
+        expect(advance).not.toHaveBeenCalled();
+      }
+
+      expect(await screen.findByRole('region', { name: 'Staging' })).toBeVisible();
+      expect((await ports.git.readRefs(id)).head).toEqual(originalHead);
+    },
+  );
 
   it('mantiene el merge visible si falla dejar en preparados y permite reintentar', async () => {
     const user = userEvent.setup();

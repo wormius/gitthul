@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::diagnostics::Diagnostic;
 use super::history;
+use super::no_commit_pick;
 use super::repository::{self, RepoOperation, Repository};
 use super::{stash, status};
 
@@ -193,8 +194,12 @@ pub fn cherry_pick(
     shas: &[String],
     precondition: &CommitSequencePrecondition,
     mainline: Option<usize>,
+    no_commit: bool,
 ) -> Result<Repository, IntegrationError> {
-    verify_sequence(repository, shas, precondition, mainline)?;
+    let shas = verify_sequence(repository, shas, precondition, mainline)?;
+    if no_commit {
+        return cherry_pick_staged(repository, shas, precondition, mainline);
+    }
     let mut args = vec!["cherry-pick", "--no-edit"];
     let mainline_value = mainline.map(|parent| parent.to_string());
     if let Some(value) = mainline_value.as_deref() {
@@ -224,13 +229,30 @@ pub fn cherry_pick(
     Err(IntegrationError::Diagnostic(diagnostic))
 }
 
+pub(super) fn cherry_pick_staged(
+    repository: &Path,
+    shas: Vec<String>,
+    precondition: &CommitSequencePrecondition,
+    mainline: Option<usize>,
+) -> Result<Repository, IntegrationError> {
+    match no_commit_pick::start(repository, shas, mainline).map_err(IntegrationError::Diagnostic)? {
+        Some(conflict) => Err(IntegrationError::CherryPickConflict {
+            sha: conflict.sha,
+            target: precondition.target_ref.clone(),
+            count: conflict.count,
+        }
+        .with_diagnostic(conflict.diagnostic)),
+        None => rediscover(repository),
+    }
+}
+
 pub fn revert(
     repository: &Path,
     shas: &[String],
     precondition: &CommitSequencePrecondition,
     mainline: Option<usize>,
 ) -> Result<Repository, IntegrationError> {
-    verify_sequence(repository, shas, precondition, mainline)?;
+    let shas = verify_sequence(repository, shas, precondition, mainline)?;
     let mut args = vec!["revert", "--no-edit"];
     let mainline_value = mainline.map(|parent| parent.to_string());
     if let Some(value) = mainline_value.as_deref() {
@@ -299,39 +321,20 @@ fn verify(
     Ok(())
 }
 
-fn verify_sequence(
+pub(super) fn verify_sequence(
     repository: &Path,
     shas: &[String],
     precondition: &CommitSequencePrecondition,
     mainline: Option<usize>,
-) -> Result<(), IntegrationError> {
+) -> Result<Vec<String>, IntegrationError> {
     if shas.is_empty() {
         return Err(IntegrationError::Diagnostic(Diagnostic::new(
             "integration.validateSequence",
             "No commits selected",
         )));
     }
-    let current = repository::discover(repository).map_err(IntegrationError::Diagnostic)?;
-    if let Some((kind, operation_source, operation_target)) = operation_parts(current.operation()) {
-        return Err(IntegrationError::InProgress {
-            kind,
-            source: operation_source,
-            target: operation_target,
-        });
-    }
-    if current.head != precondition.target_ref {
-        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
-    }
-    let repo = gix::open(repository).map_err(|error| {
-        IntegrationError::Diagnostic(Diagnostic::cause("integration.open", &error))
-    })?;
-    let target_oid = history::resolve_commit(&repo, &precondition.target_ref).map_err(|error| {
-        IntegrationError::Stale(precondition.target_ref.clone())
-            .with_diagnostic(history_diagnostic(error))
-    })?;
-    if target_oid.to_string() != precondition.target_oid {
-        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
-    }
+    let (_, repo) = sequence_target(repository, precondition)?;
+    let mut selected = Vec::with_capacity(shas.len());
     for sha in shas {
         let id = history::resolve_commit(&repo, sha).map_err(|error| {
             IntegrationError::Stale(sha.clone()).with_diagnostic(history_diagnostic(error))
@@ -366,8 +369,37 @@ fn verify_sequence(
                 count: parent_count,
             });
         }
+        selected.push(id.to_string());
     }
-    Ok(())
+    Ok(selected)
+}
+
+pub(super) fn sequence_target(
+    repository: &Path,
+    precondition: &CommitSequencePrecondition,
+) -> Result<(Repository, gix::Repository), IntegrationError> {
+    let current = repository::discover(repository).map_err(IntegrationError::Diagnostic)?;
+    if let Some((kind, operation_source, operation_target)) = operation_parts(current.operation()) {
+        return Err(IntegrationError::InProgress {
+            kind,
+            source: operation_source,
+            target: operation_target,
+        });
+    }
+    if current.head != precondition.target_ref {
+        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
+    }
+    let repo = gix::open(repository).map_err(|error| {
+        IntegrationError::Diagnostic(Diagnostic::cause("integration.open", &error))
+    })?;
+    let target_oid = history::resolve_commit(&repo, &precondition.target_ref).map_err(|error| {
+        IntegrationError::Stale(precondition.target_ref.clone())
+            .with_diagnostic(history_diagnostic(error))
+    })?;
+    if target_oid.to_string() != precondition.target_oid {
+        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
+    }
+    Ok((current, repo))
 }
 
 fn history_diagnostic(error: history::ReadHistoryError) -> Diagnostic {
@@ -767,7 +799,7 @@ mod tests {
         git(path, &["checkout", "main"]);
         let expected = sequence_precondition(path, "main");
 
-        cherry_pick(path, &[first, second], &expected, None).unwrap();
+        cherry_pick(path, &[first, second], &expected, None, false).unwrap();
 
         assert_eq!(git(path, &["log", "-2", "--format=%s"]), "segundo\nprimero");
 
@@ -788,6 +820,370 @@ mod tests {
     }
 
     #[test]
+    fn cherry_pick_no_commit_accumulates_in_order_in_the_index() {
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["switch", "-qc", "source"]);
+        let first = commit(path, "selected.txt", "first\n");
+        let second = commit(path, "selected.txt", "second\n");
+        git(path, &["switch", "main"]);
+        let expected = sequence_precondition(path, "main");
+        fs::write(path.join("base.txt"), "already staged\n").unwrap();
+        git(path, &["add", "base.txt"]);
+        fs::write(path.join("base.txt"), "separate unstaged edit\n").unwrap();
+
+        let result = cherry_pick(path, &[first, second.clone()], &expected, None, true).unwrap();
+        assert!(matches!(result.operation(), RepoOperation::None));
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert_eq!(git(path, &["show", ":selected.txt"]), "second");
+        assert_eq!(git(path, &["show", ":base.txt"]), "already staged");
+        assert_eq!(
+            fs::read_to_string(path.join("base.txt")).unwrap(),
+            "separate unstaged edit\n"
+        );
+        // Reapplying the already staged change is a no-op.
+        let index = git(path, &["write-tree"]);
+        cherry_pick(path, &[second], &expected, None, true).unwrap();
+        assert_eq!(git(path, &["write-tree"]), index);
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert!(git(path, &["for-each-ref", "refs/worktree/gitthul/"]).is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn cherry_pick_no_commit_skips_an_empty_and_already_applied_selection() {
+        use super::super::{cherry_pick_with_checkpoint, undo, undo_checkpoint::Checkpoint};
+
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["config", "core.ignorecase", "false"]);
+        git(path, &["switch", "-qc", "source"]);
+        git(path, &["commit", "--allow-empty", "-qm", "empty"]);
+        let empty = git(path, &["rev-parse", "HEAD"]);
+        let applied = commit(path, "base.txt", "incoming\n");
+        git(path, &["switch", "main"]);
+        commit(path, "unrelated.txt", "other branch content\n");
+        fs::write(path.join("base.txt"), "incoming\n").unwrap();
+        git(path, &["add", "base.txt"]);
+        fs::write(path.join("base.txt"), "unstaged edit on the same path\n").unwrap();
+
+        let expected = sequence_precondition(path, "main");
+        let shas = [empty, applied];
+        assert!(Checkpoint::prepare_cherry_pick(path, &shas, None, true)
+            .unwrap()
+            .is_none());
+        let undo = undo::UndoStacks::default();
+        let index = git(path, &["ls-files", "--stage", "-z"]);
+        let result =
+            cherry_pick_with_checkpoint("repo", path, &undo, &shas, &expected, None, true).unwrap();
+        assert!(matches!(result.operation(), RepoOperation::None));
+        assert_eq!(
+            serde_json::to_value(undo.read("repo")).unwrap()["undo"],
+            serde_json::json!([])
+        );
+        assert_eq!(git(path, &["ls-files", "--stage", "-z"]), index);
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert_eq!(
+            fs::read_to_string(path.join("base.txt")).unwrap(),
+            "unstaged edit on the same path\n"
+        );
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_keeps_the_sequence_when_individual_picks_have_changes() {
+        use super::super::undo_checkpoint::Checkpoint;
+
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["config", "core.ignorecase", "false"]);
+        git(path, &["switch", "-qc", "source"]);
+        let first = commit(path, "base.txt", "first applied version\n");
+        let reverts_first = commit(path, "base.txt", "base\n");
+        git(path, &["switch", "main"]);
+        assert!(
+            Checkpoint::prepare_cherry_pick(path, &[first, reverts_first], None, true)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_continues_through_successive_conflicts_without_committing() {
+        use super::super::operation::{continue_operation, OperationError};
+
+        let temporary = repository();
+        let path = temporary.path();
+        commit(path, "other.txt", "other base\n");
+        git(path, &["switch", "-qc", "source"]);
+        let prefix = commit(path, "prefix.txt", "first clean pick\n");
+        let first = commit(path, "base.txt", "first incoming conflict\n");
+        let second = commit(path, "other.txt", "second incoming conflict\n");
+        let last = commit(path, "last.txt", "last clean pick\n");
+        git(path, &["switch", "main"]);
+        commit(path, "base.txt", "first local conflict\n");
+        commit(path, "other.txt", "second local conflict\n");
+        let expected = sequence_precondition(path, "main");
+
+        let error = cherry_pick(
+            path,
+            &[prefix, first.clone(), second.clone(), last],
+            &expected,
+            None,
+            true,
+        )
+        .unwrap_err()
+        .into_classification();
+        assert!(
+            matches!(error, IntegrationError::CherryPickConflict { sha, count: 1, .. } if first.starts_with(&sha))
+        );
+        assert!(matches!(
+            continue_operation(path),
+            Err(OperationError::StillConflicted(1))
+        ));
+        let state = serde_json::to_value(rediscover(path).unwrap().operation()).unwrap();
+        assert_eq!(state["kind"], "cherryPick");
+        assert_eq!(state["noCommit"], true);
+        assert_eq!(state["pendingCommitCount"], 2);
+        assert_eq!(git(path, &["show", ":prefix.txt"]), "first clean pick");
+
+        fs::write(path.join("base.txt"), "first resolution\n").unwrap();
+        git(path, &["add", "base.txt"]);
+        assert!(matches!(
+            continue_operation(path),
+            Err(OperationError::CherryPickConflict { ref sha, count: 1, .. }) if second.starts_with(sha)
+        ));
+        let state = serde_json::to_value(rediscover(path).unwrap().operation()).unwrap();
+        assert_eq!(state["pendingCommitCount"], 1);
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        fs::write(path.join("other.txt"), "second resolution\n").unwrap();
+        git(path, &["add", "other.txt"]);
+        assert!(matches!(
+            continue_operation(path).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert_eq!(git(path, &["show", ":base.txt"]), "first resolution");
+        assert_eq!(git(path, &["show", ":other.txt"]), "second resolution");
+        assert_eq!(git(path, &["show", ":last.txt"]), "last clean pick");
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_retries_a_blocked_pending_commit_after_a_partial_resume() {
+        use super::super::operation::{abort_operation, continue_operation, OperationError};
+
+        let temporary = repository();
+        let path = temporary.path();
+        commit(path, "blocked.txt", "base blocked\n");
+        git(path, &["switch", "-qc", "source"]);
+        let conflicted = commit(path, "base.txt", "incoming conflict\n");
+        let prefix = commit(path, "prefix.txt", "clean before the blocked pick\n");
+        let blocked = commit(path, "blocked.txt", "incoming blocked\n");
+        git(path, &["switch", "main"]);
+        commit(path, "base.txt", "existing conflict\n");
+        let expected = sequence_precondition(path, "main");
+        assert!(cherry_pick(
+            path,
+            &[conflicted, prefix, blocked.clone()],
+            &expected,
+            None,
+            true
+        )
+        .is_err());
+        fs::write(path.join("base.txt"), "resolved content\n").unwrap();
+        git(path, &["add", "base.txt"]);
+        fs::write(path.join("blocked.txt"), "unstaged blocker\n").unwrap();
+
+        assert!(matches!(
+            continue_operation(path),
+            Err(OperationError::Diagnostic(_))
+        ));
+        assert_eq!(
+            git(path, &["show", ":prefix.txt"]),
+            "clean before the blocked pick"
+        );
+        assert!(matches!(
+            rediscover(path).unwrap().operation(),
+            RepoOperation::CherryPick { sha: Some(sha), no_commit: true, pending_commit_count: Some(1), .. } if blocked.starts_with(sha)
+        ));
+        assert_eq!(
+            fs::read_to_string(path.join("blocked.txt")).unwrap(),
+            "unstaged blocker\n"
+        );
+        fs::write(path.join("prefix.txt"), "edit after the pause\n").unwrap();
+        assert!(matches!(
+            abort_operation(path),
+            Err(OperationError::Diagnostic(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(path.join("prefix.txt")).unwrap(),
+            "edit after the pause\n"
+        );
+        git(path, &["restore", "--worktree", "--", "prefix.txt"]);
+        git(path, &["restore", "--worktree", "--", "blocked.txt"]);
+        assert!(matches!(
+            continue_operation(path).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert_eq!(git(path, &["show", ":blocked.txt"]), "incoming blocked");
+        assert_eq!(git(path, &["show", ":base.txt"]), "resolved content");
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_aborts_a_singleton_preserving_older_and_unrelated_work() {
+        use super::super::operation::abort_operation;
+
+        let temporary = repository();
+        let path = temporary.path();
+        commit(path, "wip.txt", "original separate file\n");
+        git(path, &["switch", "-qc", "source"]);
+        let picked = commit(path, "base.txt", "incoming conflict\n");
+        git(path, &["switch", "main"]);
+        commit(path, "base.txt", "already committed\n");
+        let expected = sequence_precondition(path, "main");
+        fs::write(path.join("base.txt"), "staged on the same path\n").unwrap();
+        fs::write(path.join("wip.txt"), "pre-existing stage\n").unwrap();
+        git(path, &["add", "base.txt", "wip.txt"]);
+        fs::write(path.join("wip.txt"), "pre-existing unstaged\n").unwrap();
+
+        let error = cherry_pick(path, &[picked.clone()], &expected, None, true)
+            .unwrap_err()
+            .into_classification();
+        assert!(
+            matches!(error, IntegrationError::CherryPickConflict { sha, count: 1, .. } if picked.starts_with(&sha))
+        );
+        fs::write(path.join("unrelated.txt"), "staged during resolution\n").unwrap();
+        git(path, &["add", "unrelated.txt"]);
+
+        assert!(matches!(
+            abort_operation(path).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert_eq!(git(path, &["show", ":base.txt"]), "staged on the same path");
+        assert_eq!(git(path, &["show", ":wip.txt"]), "pre-existing stage");
+        assert_eq!(
+            fs::read_to_string(path.join("wip.txt")).unwrap(),
+            "pre-existing unstaged\n"
+        );
+        assert_eq!(
+            git(path, &["show", ":unrelated.txt"]),
+            "staged during resolution"
+        );
+        assert!(git(path, &["ls-files", "-u"]).is_empty());
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_abort_removes_unmerged_file_directory_aliases() {
+        use super::super::operation::abort_operation;
+
+        for incoming_directory in [false, true] {
+            let temporary = repository();
+            let path = temporary.path();
+            git(path, &["switch", "-qc", "source"]);
+            if incoming_directory {
+                git(path, &["rm", "--", "base.txt"]);
+                fs::create_dir(path.join("base.txt")).unwrap();
+                fs::write(path.join("base.txt/incoming"), "incoming directory\n").unwrap();
+                git(path, &["add", "--", "base.txt/incoming"]);
+            } else {
+                fs::write(path.join("base.txt"), "incoming file\n").unwrap();
+                git(path, &["add", "--", "base.txt"]);
+            }
+            git(path, &["commit", "-qm", "incoming"]);
+            let picked = git(path, &["rev-parse", "HEAD"]);
+            git(path, &["switch", "main"]);
+            if incoming_directory {
+                fs::write(path.join("base.txt"), "target file\n").unwrap();
+                git(path, &["add", "--", "base.txt"]);
+            } else {
+                git(path, &["rm", "--", "base.txt"]);
+                fs::create_dir(path.join("base.txt")).unwrap();
+                fs::write(path.join("base.txt/target"), "target directory\n").unwrap();
+                git(path, &["add", "--", "base.txt/target"]);
+            }
+            git(path, &["commit", "-qm", "target"]);
+            let expected = sequence_precondition(path, "main");
+            fs::write(path.join("prior.txt"), "already staged\n").unwrap();
+            git(path, &["add", "--", "prior.txt"]);
+            fs::write(path.join("prior.txt"), "separate worktree contents\n").unwrap();
+            let baseline = git(path, &["status", "--porcelain=v2", "-z"]);
+            let index = git(path, &["write-tree"]);
+
+            assert!(matches!(
+                cherry_pick(path, &[picked], &expected, None, true)
+                    .unwrap_err()
+                    .into_classification(),
+                IntegrationError::CherryPickConflict { count: 1, .. }
+            ));
+            assert!(git(path, &["ls-files", "--unmerged"]).contains("base.txt~"));
+            let result = abort_operation(path).unwrap();
+            assert!(matches!(result.operation(), RepoOperation::None));
+            assert_eq!(git(path, &["write-tree"]), index);
+            assert_eq!(git(path, &["status", "--porcelain=v2", "-z"]), baseline);
+            assert_eq!(git(path, &["show", ":prior.txt"]), "already staged");
+            assert_eq!(
+                fs::read_to_string(path.join("prior.txt")).unwrap(),
+                "separate worktree contents\n"
+            );
+            assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+        }
+    }
+
+    #[test]
+    fn cherry_pick_no_commit_linked_worktree_recovery_survives_undo_redo() {
+        use super::super::{
+            cherry_pick_with_checkpoint, operation_with_recovery, undo, OperationAction,
+        };
+
+        let temporary = repository();
+        let main = temporary.path();
+        let worktrees = tempfile::tempdir().unwrap();
+        let linked = worktrees.path().join("linked");
+        git(
+            main,
+            &["worktree", "add", "-qb", "linked", linked.to_str().unwrap()],
+        );
+        let picked = commit(main, "base.txt", "incoming\n");
+        commit(&linked, "base.txt", "already on the branch\n");
+        fs::write(linked.join("base.txt"), "pre-existing stage\n").unwrap();
+        git(&linked, &["add", "base.txt"]);
+        let expected = sequence_precondition(&linked, "linked");
+        let undo = undo::UndoStacks::default();
+        let shas = [picked];
+
+        let error =
+            cherry_pick_with_checkpoint("linked", &linked, &undo, &shas, &expected, None, true)
+                .unwrap_err();
+        assert_eq!(error.code, "cherryPick.conflict");
+        assert!(matches!(
+            rediscover(main).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert!(git(main, &["for-each-ref", "refs/worktree/gitthul/"]).is_empty());
+        assert!(!git(&linked, &["for-each-ref", "refs/worktree/gitthul/"]).is_empty());
+
+        undo.undo("linked", &linked).unwrap();
+        assert!(matches!(
+            rediscover(&linked).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert_eq!(git(&linked, &["show", ":base.txt"]), "pre-existing stage");
+        git(main, &["gc", "--prune=now"]);
+        undo.redo("linked", &linked).unwrap();
+        let state = serde_json::to_value(rediscover(&linked).unwrap().operation()).unwrap();
+        assert_eq!(state["kind"], "cherryPick");
+        assert_eq!(state["noCommit"], true);
+        assert_eq!(state["pendingCommitCount"], 0);
+        let aborted =
+            operation_with_recovery("linked", &linked, &undo, OperationAction::Abort).unwrap();
+        assert!(matches!(aborted.operation(), RepoOperation::None));
+        assert_eq!(git(&linked, &["show", ":base.txt"]), "pre-existing stage");
+        assert_eq!(git(&linked, &["rev-parse", "HEAD"]), expected.target_oid);
+        assert_eq!(git(main, &["rev-parse", "HEAD"]), shas[0]);
+    }
+
+    #[test]
     fn cherry_pick_y_revert_conservan_su_conflicto_real() {
         for kind in ["cherryPick", "revert"] {
             let temporary = repository();
@@ -805,7 +1201,7 @@ mod tests {
             };
             let expected = sequence_precondition(path, "main");
             let result = if kind == "cherryPick" {
-                cherry_pick(path, &[selected], &expected, None)
+                cherry_pick(path, &[selected], &expected, None, false)
             } else {
                 revert(path, &[selected], &expected, None)
             };
@@ -835,6 +1231,7 @@ mod tests {
                 &[valid.clone(), "no-existe".to_owned()],
                 &expected,
                 None,
+                false,
             ).map_err(IntegrationError::into_classification),
             Err(IntegrationError::Stale(reference)) if reference == "no-existe"
         ));
@@ -865,16 +1262,21 @@ mod tests {
 
     #[test]
     fn cherry_pick_de_merge_respeta_cual_padre_es_la_linea_principal() {
-        for parent in [1, 2] {
+        for (parent, no_commit) in [(1, false), (2, false), (1, true), (2, true)] {
             let (temporary, base, merged) = merged_repository();
             let path = temporary.path();
             git(path, &["checkout", "-b", "target", &base]);
             let expected = sequence_precondition(path, "target");
 
-            cherry_pick(path, &[merged], &expected, Some(parent)).unwrap();
+            cherry_pick(path, &[merged], &expected, Some(parent), no_commit).unwrap();
 
             assert_eq!(path.join("side.txt").exists(), parent == 1);
             assert_eq!(path.join("main.txt").exists(), parent == 2);
+            if no_commit {
+                assert_eq!(git(path, &["rev-parse", "HEAD"]), expected.target_oid);
+                let staged = if parent == 1 { "side.txt" } else { "main.txt" };
+                assert_eq!(git(path, &["diff", "--cached", "--name-only"]), staged);
+            }
         }
     }
 

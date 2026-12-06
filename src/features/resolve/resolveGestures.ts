@@ -4,6 +4,7 @@ import type { GestureDefinition } from '@app/gestures';
 import { useShellStore } from '@app/shellStore';
 import { activeTab } from '@app/tabs';
 import { useI18n } from '@i18n/useI18n';
+import { useWorkingStore } from '@features/working/workingStore';
 
 import { useResolveStore } from './resolveStore';
 
@@ -40,10 +41,17 @@ export function useResolveGestureDefinitions(): readonly GestureDefinition[] {
   const requestKeepStaged = useResolveStore((state) => state.requestKeepStaged);
   const conflictedCount = useResolveStore((state) => state.conflictedCount);
   const resolvedCount = useResolveStore((state) => state.resolvedCount);
+  const cherryPickNoCommit = useWorkingStore((state) => state.context?.cherryPickNoCommit);
+  const cherryPickPendingCommitCount = useWorkingStore(
+    (state) => state.context?.cherryPickPendingCommitCount,
+  );
 
   return useMemo<readonly GestureDefinition[]>(() => {
     const viewingWorking = tab?.surface.kind === 'working';
     const away = !viewingWorking || settingsOpen || conflictedCount + resolvedCount === 0;
+    const hideKeepStaged = cherryPickNoCommit
+      ? !viewingWorking || settingsOpen || cherryPickPendingCommitCount === 0
+      : away;
     const paths = [...selected];
     const count = paths.length;
 
@@ -163,10 +171,12 @@ export function useResolveGestureDefinitions(): readonly GestureDefinition[] {
          * antes de cerrar, y por eso pide que no quede nada en conflicto.
          */
         id: 'resolve.keepStaged',
-        label: t('gesture.resolve.keepStaged'),
+        label: t(
+          cherryPickNoCommit ? 'resolve.close.keepStagedNoCommit' : 'gesture.resolve.keepStaged',
+        ),
         triggers: ['button', 'menu', 'search'],
-        disabled: away || conflictedCount > 0,
-        hiddenInSearch: away,
+        disabled: hideKeepStaged || conflictedCount > 0,
+        hiddenInSearch: hideKeepStaged,
         run: requestKeepStaged,
       },
     ];
@@ -174,6 +184,8 @@ export function useResolveGestureDefinitions(): readonly GestureDefinition[] {
     backToResolver,
     blockIds,
     blockIndex,
+    cherryPickNoCommit,
+    cherryPickPendingCommitCount,
     conflictedCount,
     nextBlock,
     previousBlock,

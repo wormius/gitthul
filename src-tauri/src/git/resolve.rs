@@ -265,34 +265,57 @@ pub fn keep_side(
     remember(repository, repository_id, path, stages, snapshots)
 }
 
-pub fn auto(
-    repository: &Path,
-    repository_id: &str,
-    snapshots: &ResolutionSnapshots,
-) -> Result<Vec<Resolution>, ResolveError> {
-    let conflicts = all_conflicted_entries(repository)?;
-    let mut resolved = Vec::new();
-    for (path, stages) in conflicts {
+pub(super) struct AutoResolution {
+    pub(super) path: String,
+    stages: Vec<IndexEntry>,
+    wanted_stage: u8,
+}
+
+pub(super) fn prepare_auto(repository: &Path) -> Result<Vec<AutoResolution>, ResolveError> {
+    let mut planned = Vec::new();
+    for (path, stages) in all_conflicted_entries(repository)? {
         if whole_file_only(&stages) == Some("submodule") {
             continue;
         }
         let base = identity_at(&stages, 1);
         let ours = identity_at(&stages, 2);
         let theirs = identity_at(&stages, 3);
-        let side = if ours == theirs {
-            Some(ConflictSide::Ours)
+        let wanted_stage = if ours == theirs || theirs == base {
+            2
         } else if ours == base {
-            Some(ConflictSide::Theirs)
-        } else if theirs == base {
-            Some(ConflictSide::Ours)
+            3
         } else {
-            None
+            continue;
         };
-        let Some(side) = side else { continue };
-        let wanted_stage = match side {
-            ConflictSide::Ours => 2,
-            ConflictSide::Theirs => 3,
-        };
+        planned.push(AutoResolution {
+            path,
+            stages,
+            wanted_stage,
+        });
+    }
+    Ok(planned)
+}
+
+pub(super) fn apply_auto(
+    repository: &Path,
+    repository_id: &str,
+    snapshots: &ResolutionSnapshots,
+    planned: Vec<AutoResolution>,
+) -> Result<Vec<Resolution>, ResolveError> {
+    let current: HashMap<_, _> = all_conflicted_entries(repository)?.into_iter().collect();
+    for candidate in &planned {
+        if current.get(&candidate.path) != Some(&candidate.stages) {
+            return Err(ResolveError::Stale(candidate.path.clone()));
+        }
+    }
+
+    let mut resolved = Vec::with_capacity(planned.len());
+    for AutoResolution {
+        path,
+        stages,
+        wanted_stage,
+    } in planned
+    {
         take_stage(repository, &path, &stages, wanted_stage)?;
         remember(repository, repository_id, &path, stages, snapshots)?;
         resolved.push(Resolution {
@@ -301,6 +324,20 @@ pub fn auto(
         });
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+fn auto(
+    repository: &Path,
+    repository_id: &str,
+    snapshots: &ResolutionSnapshots,
+) -> Result<Vec<Resolution>, ResolveError> {
+    apply_auto(
+        repository,
+        repository_id,
+        snapshots,
+        prepare_auto(repository)?,
+    )
 }
 
 pub fn unresolve(
@@ -1311,9 +1348,11 @@ mod tests {
 
         let snapshots = ResolutionSnapshots::default();
         let id = repository.to_string_lossy();
-        let resolved = auto(repository, &id, &snapshots).expect("autoresolver");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].path, "auto.txt");
+        let undo = super::super::undo::UndoStacks::default();
+        let result = super::super::auto_resolve_with_recovery(repository, &id, &undo, &snapshots)
+            .unwrap_or_else(|error| panic!("autoresolver: {}", error.code));
+        assert_eq!(result.resolved.len(), 1);
+        assert_eq!(result.resolved[0].path, "auto.txt");
         let remaining = String::from_utf8(output(repository, &["ls-files", "--unmerged"]))
             .expect("índice utf8");
         assert!(!remaining.contains("auto.txt"));
@@ -1321,6 +1360,70 @@ mod tests {
         assert_eq!(
             fs::read_to_string(repository.join("auto.txt")).expect("lado elegido"),
             "theirs\n"
+        );
+
+        fs::write(
+            repository.join("manual.txt"),
+            "edición en el conflicto manual\n",
+        )
+        .unwrap();
+        undo.undo(&id, repository).unwrap();
+        assert!(!repository.join("auto.txt").exists());
+        undo.redo(&id, repository).unwrap();
+        assert_eq!(fs::read(repository.join("auto.txt")).unwrap(), b"theirs\n");
+        assert_eq!(
+            fs::read_to_string(repository.join("manual.txt")).unwrap(),
+            "edición en el conflicto manual\n"
+        );
+    }
+
+    #[test]
+    fn autoresolver_sin_candidatos_no_crea_copias_de_recuperacion() {
+        let temporary = repository_with_conflict(false);
+        let repository = temporary.path();
+        let id = repository.to_string_lossy();
+        let (recovery, _) = super::super::recovery_store::location(repository).unwrap();
+        let initial_checkpoints = fs::read_dir(&recovery).unwrap().count();
+        let index = output(repository, &["ls-files", "--stage", "-z"]);
+        let content = fs::read(repository.join("file.txt")).unwrap();
+        let undo = super::super::undo::UndoStacks::default();
+        let snapshots = ResolutionSnapshots::default();
+
+        let result = super::super::auto_resolve_with_recovery(repository, &id, &undo, &snapshots)
+            .unwrap_or_else(|error| panic!("autoresolver: {}", error.code));
+
+        assert!(result.resolved.is_empty());
+        assert_eq!(result.status.conflicted_count(), 1);
+        assert_eq!(
+            fs::read_dir(&recovery).unwrap().count(),
+            initial_checkpoints
+        );
+        assert_eq!(output(repository, &["ls-files", "--stage", "-z"]), index);
+        assert_eq!(fs::read(repository.join("file.txt")).unwrap(), content);
+    }
+
+    #[test]
+    fn autoresolver_revalida_las_etapas_antes_de_aplicar_el_plan() {
+        let temporary = repository_with_conflict(false);
+        let repository = temporary.path();
+        let original = super::conflicted_entries(repository, "file.txt").unwrap();
+        let mut stages = original.clone();
+        stages[1].oid = stages[0].oid.clone();
+        super::restore_stages(repository, "file.txt", &stages).unwrap();
+        let planned = super::prepare_auto(repository).unwrap();
+        assert_eq!(planned.len(), 1);
+        super::restore_stages(repository, "file.txt", &original).unwrap();
+        let content = fs::read(repository.join("file.txt")).unwrap();
+        let snapshots = ResolutionSnapshots::default();
+
+        assert_eq!(
+            super::apply_auto(repository, "repo", &snapshots, planned),
+            Err(ResolveError::Stale("file.txt".to_owned()))
+        );
+        assert_eq!(fs::read(repository.join("file.txt")).unwrap(), content);
+        assert_eq!(
+            super::conflicted_entries(repository, "file.txt").unwrap(),
+            original
         );
     }
 

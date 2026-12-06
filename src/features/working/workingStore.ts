@@ -218,6 +218,8 @@ export interface WorkingContext {
   /** Cuántos archivos hay en el stage: es lo que habilita «Hacer commit». */
   stagedCount: number;
   canAmend?: boolean;
+  cherryPickNoCommit?: boolean;
+  cherryPickPendingCommitCount?: number;
   hasWip?: boolean;
   stashes?: readonly Stash[];
   /** Cuántos hay en Seguimiento: lo que habilita «Pasar todo al stage». */

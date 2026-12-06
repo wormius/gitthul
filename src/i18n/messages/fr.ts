@@ -914,6 +914,10 @@ export const fr: Messages = {
   'working.dialog.cherryPick.description':
     '{count} commits sont appliqués sur {branch}, chacun avec un nouveau SHA.',
   'working.dialog.cherryPick.confirm': 'Appliquer {count} commits sur {branch}',
+  'working.dialog.cherryPick.noCommit': 'Appliquer sans créer de commit',
+  'working.dialog.cherryPick.noCommitDescription':
+    'Les modifications seront ajoutées à l’index pour que vous puissiez créer le commit manuellement.',
+  'working.dialog.cherryPick.noCommitConfirm': 'Ajouter les modifications à l’index',
   'working.dialog.revert.title': 'Annuler {count} commits dans {branch} (revert)',
   'working.dialog.revert.description':
     '{count} nouveaux commits seront créés dans {branch} pour annuler les modifications des commits sélectionnés.',
@@ -1204,6 +1208,7 @@ export const fr: Messages = {
     'GitThul ne connaît pas encore le worktree {worktree} dans {path}',
   'working.status.fetched': 'Fetch effectué depuis {remote}',
   'working.status.cherryPicked': '{count} commits ont été appliqués',
+  'working.status.cherryPickedNoCommit': 'Cherry-pick terminé sans création de commit',
   'working.status.reverted': '{count} commits ont été annulés',
   'working.status.resetSoft':
     'Reset --soft vers {sha} effectué ; index et arbre de travail conservés',
@@ -1300,16 +1305,22 @@ export const fr: Messages = {
   'working.operationBanner.merge': 'Fusion de {source} dans {target} en cours',
   'working.operationBanner.rebase': 'Rebase de {target} sur {source} en cours',
   'working.operationBanner.cherryPick': 'Cherry-pick de {source} sur {target} en cours',
+  'working.operationBanner.cherryPickResolution':
+    'Cherry-pick sans commit de {source} sur {target}',
+  'working.operationBanner.cherryPickNoCommit':
+    'Cherry-pick sans commit de {source} sur {target} en cours',
   'working.operationBanner.revert': 'Revert de {source} sur {target} en cours',
   'working.operationBanner.mergeReady': 'Aucun conflit. Le commit de fusion reste à créer.',
   'working.operationBanner.commitMerge': 'Créer le commit de fusion',
   'working.operationBanner.continue': 'Continuer',
+  'working.operationBanner.continueNoCommit': 'Continuer sans créer de commit',
   'working.operationBanner.abort': 'Abandonner',
   'working.operationBanner.abortKind': 'Abandonner {operation}',
   'working.operationBanner.conflictGenerated': 'La tentative de {operation} a généré des conflits',
   'working.operationBanner.kind.merge': 'fusion',
   'working.operationBanner.kind.rebase': 'rebase',
   'working.operationBanner.kind.cherryPick': 'cherry-pick',
+  'working.operationBanner.kind.cherryPickNoCommit': 'cherry-pick sans commit',
   'working.operationBanner.kind.revert': 'revert',
   'working.operationBanner.kind.pop': 'stash pop',
   'working.operationBanner.kind.stashApply': 'stash apply',
@@ -1654,7 +1665,10 @@ export const fr: Messages = {
   'resolve.kind.addedByThem': 'Il n’existe que dans {theirs}',
   'resolve.close.apply': 'Terminer {source} dans {target}',
   'resolve.close.finishKind': 'Terminer {operation}',
+  'resolve.close.finishNoCommit': 'Terminer et laisser dans l’index',
+  'resolve.close.applyPendingCommits': 'Appliquer les commits restants',
   'resolve.close.keepStaged': 'Laisser dans l’index',
+  'resolve.close.keepStagedNoCommit': 'Conserver l’index et ignorer la suite',
   'resolve.close.abort': 'Abandonner {source} dans {target}',
   'gesture.resolve.unresolve': 'Remettre {count} fichiers en conflit',
   'gesture.resolve.unresolveNone': 'Remettre la sélection en conflit',

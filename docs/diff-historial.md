@@ -134,3 +134,15 @@ incluye el commit inicial, empieza en el árbol vacío. Los cambios intermedios
 que se deshicieron no aparecen como diferencias. Las comparaciones con WIP
 muestran el efecto neto hasta los archivos actuales, incluidos los archivos
 nuevos que Git no ignora.
+
+## Aplicar commits sin hacer commit
+
+Selecciona uno o varios commits en el grafo, abre su menú contextual y elige
+**Hacer cherry-pick**. Marca **Aplicar sin hacer commit** y confirma con
+**Aplicar al staging**. Los cambios se acumulan en el staging de la rama activa.
+Puedes revisarlos, retirar partes del staging o reunirlos en un solo commit manual.
+
+Al resolver todos los conflictos, **Finalizar y dejar en staging** cierra el
+cherry-pick sin crear un commit. Si quedan commits de la selección, Resolver
+ofrece **Aplicar commits pendientes** o **Conservar el staging y omitir lo pendiente**
+para revisar lo aplicado hasta ese punto.

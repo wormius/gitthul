@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::diagnostics::Diagnostic;
+use super::no_commit_pick;
 use super::repository::{self, RepoOperation, Repository};
 use super::stash::{self, StashError};
 use super::status;
@@ -11,6 +12,12 @@ use super::status;
 #[derive(Debug, PartialEq, Eq)]
 pub enum OperationError {
     Diagnostic(Diagnostic),
+    CherryPickConflict {
+        sha: String,
+        target: String,
+        count: usize,
+        diagnostic: Diagnostic,
+    },
     NoOperation,
     StillConflicted(usize),
     Stash(StashError),
@@ -29,6 +36,24 @@ pub fn continue_operation(repository: &Path) -> Result<Repository, OperationErro
         return Err(OperationError::StillConflicted(conflicts));
     }
     let current = repository::discover(repository).map_err(OperationError::Diagnostic)?;
+    if let RepoOperation::CherryPick {
+        no_commit: true,
+        target,
+        ..
+    } = current.operation()
+    {
+        if let Some(conflict) =
+            no_commit_pick::resume(repository).map_err(OperationError::Diagnostic)?
+        {
+            return Err(OperationError::CherryPickConflict {
+                sha: conflict.sha,
+                target: target.clone(),
+                count: conflict.count,
+                diagnostic: conflict.diagnostic,
+            });
+        }
+        return rediscover(repository);
+    }
     let Some(args) = continue_args(current.operation()) else {
         if stash::recovery_kind(repository).is_some() {
             stash::finish_recovery(repository).map_err(OperationError::Stash)?;
@@ -42,6 +67,16 @@ pub fn continue_operation(repository: &Path) -> Result<Repository, OperationErro
 
 pub fn abort_operation(repository: &Path) -> Result<Repository, OperationError> {
     let current = repository::discover(repository).map_err(OperationError::Diagnostic)?;
+    if matches!(
+        current.operation(),
+        RepoOperation::CherryPick {
+            no_commit: true,
+            ..
+        }
+    ) {
+        no_commit_pick::abort(repository).map_err(OperationError::Diagnostic)?;
+        return rediscover(repository);
+    }
     let Some(args) = abort_args(current.operation()) else {
         if stash::recovery_kind(repository).is_some() {
             stash::abort_recovery(repository).map_err(OperationError::Stash)?;
@@ -70,6 +105,12 @@ pub fn quit_operation(repository: &Path) -> Result<Repository, OperationError> {
     let args: &[&str] = match current.operation() {
         RepoOperation::Merge { .. } => &["merge", "--quit"],
         RepoOperation::Rebase { .. } => &["rebase", "--quit"],
+        RepoOperation::CherryPick {
+            no_commit: true, ..
+        } => {
+            no_commit_pick::quit_current(repository).map_err(OperationError::Diagnostic)?;
+            return rediscover(repository);
+        }
         RepoOperation::CherryPick { .. } => &["cherry-pick", "--quit"],
         RepoOperation::Revert { .. } => &["revert", "--quit"],
         RepoOperation::None if stash::recovery_kind(repository).is_some() => {
@@ -152,7 +193,7 @@ fn run(repository: &Path, args: &[&str]) -> Result<Diagnostic, OperationError> {
     }
 }
 
-fn git_command(repository: &Path) -> Command {
+pub(super) fn git_command(repository: &Path) -> Command {
     let mut command = crate::process::command("git");
     command
         .current_dir(repository)
@@ -421,6 +462,8 @@ mod tests {
                 source: "source".to_owned(),
                 target: "target".to_owned(),
                 sha: None,
+                no_commit: false,
+                pending_commit_count: None,
             },
             "revert" => RepoOperation::Revert {
                 source: "source".to_owned(),

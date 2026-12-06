@@ -913,6 +913,10 @@ export const de: Messages = {
   'working.dialog.cherryPick.description':
     '{count} Commits werden auf {branch} angewendet, jeder mit einem neuen SHA.',
   'working.dialog.cherryPick.confirm': '{count} Commits auf {branch} anwenden',
+  'working.dialog.cherryPick.noCommit': 'Ohne Commit anwenden',
+  'working.dialog.cherryPick.noCommitDescription':
+    'Die Änderungen werden für einen späteren manuellen Commit vorgemerkt.',
+  'working.dialog.cherryPick.noCommitConfirm': 'Änderungen vormerken',
   'working.dialog.revert.title': '{count} Commits in {branch} rückgängig machen (revert)',
   'working.dialog.revert.description':
     'Auf {branch} werden {count} neue Commits erstellt, die die Änderungen der ausgewählten Commits rückgängig machen.',
@@ -1208,6 +1212,7 @@ export const de: Messages = {
   'working.status.worktreeUnknown': 'GitThul kennt den Worktree {worktree} in {path} noch nicht',
   'working.status.fetched': 'Fetch von {remote} abgeschlossen',
   'working.status.cherryPicked': '{count} Commits wurden angewendet',
+  'working.status.cherryPickedNoCommit': 'Cherry-pick ohne Commit abgeschlossen',
   'working.status.reverted': '{count} Commits wurden rückgängig gemacht',
   'working.status.resetSoft':
     'Reset --soft auf {sha} abgeschlossen; Staging-Area und Arbeitsbaum unverändert',
@@ -1304,17 +1309,23 @@ export const de: Messages = {
   'working.operationBanner.merge': 'Merge von {source} in {target} läuft',
   'working.operationBanner.rebase': 'Rebase von {target} auf {source} läuft',
   'working.operationBanner.cherryPick': 'Cherry-pick von {source} auf {target} läuft',
+  'working.operationBanner.cherryPickResolution':
+    'Cherry-pick von {source} auf {target} ohne Commit',
+  'working.operationBanner.cherryPickNoCommit':
+    'Cherry-pick ohne Commit von {source} auf {target} läuft',
   'working.operationBanner.revert': 'Revert von {source} auf {target} läuft',
   'working.operationBanner.mergeReady':
     'Keine Konflikte. Der Merge-Commit muss noch erstellt werden.',
   'working.operationBanner.commitMerge': 'Merge-Commit erstellen',
   'working.operationBanner.continue': 'Fortsetzen',
+  'working.operationBanner.continueNoCommit': 'Ohne Commit fortsetzen',
   'working.operationBanner.abort': 'Abbrechen',
   'working.operationBanner.abortKind': '{operation} abbrechen',
   'working.operationBanner.conflictGenerated': 'Der Versuch „{operation}“ hat Konflikte verursacht',
   'working.operationBanner.kind.merge': 'Merge',
   'working.operationBanner.kind.rebase': 'Rebase',
   'working.operationBanner.kind.cherryPick': 'Cherry-pick',
+  'working.operationBanner.kind.cherryPickNoCommit': 'Cherry-pick ohne Commit',
   'working.operationBanner.kind.revert': 'Revert',
   'working.operationBanner.kind.pop': 'stash pop',
   'working.operationBanner.kind.stashApply': 'stash apply',
@@ -1659,7 +1670,10 @@ export const de: Messages = {
   'resolve.kind.addedByThem': 'Sie gibt es nur in {theirs}',
   'resolve.close.apply': '{source} in {target} abschließen',
   'resolve.close.finishKind': '{operation} abschließen',
+  'resolve.close.finishNoCommit': 'Abschließen und in der Staging-Area lassen',
+  'resolve.close.applyPendingCommits': 'Ausstehende Commits anwenden',
   'resolve.close.keepStaged': 'In der Staging-Area lassen',
+  'resolve.close.keepStagedNoCommit': 'Änderungen behalten und Rest überspringen',
   'resolve.close.abort': '{source} in {target} abbrechen',
   'gesture.resolve.unresolve': '{count} Dateien wieder in Konflikt setzen',
   'gesture.resolve.unresolveNone': 'Auswahl wieder in Konflikt setzen',

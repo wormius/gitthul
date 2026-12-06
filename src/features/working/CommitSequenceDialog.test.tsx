@@ -65,7 +65,7 @@ function renderDialog(
 }
 
 describe('CommitSequenceDialog', () => {
-  it('exige y transporta la línea principal de un commit de merge', async () => {
+  it('exige y transporta la línea principal de un merge al aplicar sin commit', async () => {
     const user = userEvent.setup();
     const first = commit('a'.repeat(40), 'Línea principal actual', ['0'.repeat(40)]);
     const second = commit('b'.repeat(40), 'Trabajo incorporado', ['1'.repeat(40)]);
@@ -74,11 +74,10 @@ describe('CommitSequenceDialog', () => {
     const dialog = screen.getByRole('dialog', {
       name: 'Hacer cherry-pick de 1 commits sobre main',
     });
-    const confirm = within(dialog).getByRole('button', {
-      name: 'Hacer cherry-pick de 1 commits sobre main',
-    });
-
-    expect(confirm).toBeDisabled();
+    await user.click(
+      await within(dialog).findByRole('checkbox', { name: 'Aplicar sin hacer commit' }),
+    );
+    const confirm = within(dialog).getByRole('button', { name: 'Aplicar al staging' });
     const parent = await within(dialog).findByRole('radio', {
       name: 'Padre 2 · bbbbbbb · Trabajo incorporado',
     });
@@ -92,6 +91,7 @@ describe('CommitSequenceDialog', () => {
       [merge.sha],
       { targetRef: 'main', targetOid: 'f'.repeat(40) },
       2,
+      true,
     );
   });
 
@@ -104,12 +104,34 @@ describe('CommitSequenceDialog', () => {
     });
 
     await waitFor(() => expect(confirm).toBeEnabled());
+    expect(screen.getByRole('checkbox', { name: 'Aplicar sin hacer commit' })).not.toBeChecked();
     await user.click(confirm);
 
     expect(onConfirm).toHaveBeenCalledWith(
       [ordinary.sha],
       { targetRef: 'main', targetOid: 'f'.repeat(40) },
       undefined,
+    );
+  });
+
+  it('aplica varios commits en el orden de la secuencia sin hacer commit', async () => {
+    const user = userEvent.setup();
+    const first = commit('a'.repeat(40), 'Primero', ['0'.repeat(40)]);
+    const second = commit('b'.repeat(40), 'Segundo', [first.sha]);
+    const shas = [first.sha, second.sha];
+    const { onConfirm } = renderDialog([first, second], shas);
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Aplicar sin hacer commit' }));
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+      'Los cambios quedarán en el staging para que hagas commit manualmente.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Aplicar al staging' }));
+
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      shas,
+      { targetRef: 'main', targetOid: 'f'.repeat(40) },
+      undefined,
+      true,
     );
   });
 

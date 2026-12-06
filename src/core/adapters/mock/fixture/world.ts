@@ -1,4 +1,4 @@
-import { shortSha, type Sha } from '@core/domain/commit';
+import { shortSha, type Commit, type Sha } from '@core/domain/commit';
 import type { Branch, RefsSnapshot, Remote, Stash, Tag } from '@core/domain/refs';
 import type { RepoId, Repository, UndoEntry } from '@core/domain/repository';
 import {
@@ -77,6 +77,8 @@ export interface MockRepo {
     target: Sha;
     before: MockRepo;
   };
+  /** Selecciones que aún faltan aplicar después de resolver un cherry-pick sin commit. */
+  pendingCherryPick?: readonly Commit[];
   /** Patrones por alcance: repetir uno del mismo tipo no escribe nada. */
   ignored: readonly { pattern: string; kind: 'path' | 'extension' }[];
   staging: ReadonlyMap<string, StagedPart>;

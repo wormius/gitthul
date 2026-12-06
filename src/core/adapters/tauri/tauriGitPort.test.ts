@@ -528,6 +528,9 @@ describe('tauriGitPort', () => {
       repository,
     );
     await expect(port.revert('/repos/uno', shas, { precondition })).resolves.toBe(repository);
+    await expect(
+      port.cherryPick('/repos/uno', shas, { precondition, noCommit: true }),
+    ).resolves.toBe(repository);
 
     expect(call).toHaveBeenNthCalledWith(1, 'git_cherry_pick', {
       id: '/repos/uno',
@@ -540,6 +543,13 @@ describe('tauriGitPort', () => {
       shas,
       precondition,
       mainline: null,
+    });
+    expect(call).toHaveBeenNthCalledWith(3, 'git_cherry_pick', {
+      id: '/repos/uno',
+      shas,
+      precondition,
+      mainline: null,
+      noCommit: true,
     });
   });
 

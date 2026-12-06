@@ -1326,7 +1326,9 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       }
       const commits = commitsOrThrow(repo, shas);
       validateMainline(commits, options?.mainline);
-      const outcome = pickIn(repo, commits, 'cherryPick', () => random.hex(40), Date.now());
+      const outcome = options?.noCommit
+        ? pickWithoutCommit(repo, commits, options.mainline)
+        : pickIn(repo, commits, 'cherryPick', () => random.hex(40), Date.now());
 
       if (outcome.conflicts.length > 0)
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.cherryPick', {}) });
@@ -1390,25 +1392,28 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('continueOperation');
 
       const repo = find(id);
-      const next = continueIn(repo, random.hex(40), Date.now());
-
-      if (next === repo) return repo.repository;
-
       const operation = repo.repository.operation;
+      const outcome =
+        operation.kind === 'cherryPick' && operation.noCommit
+          ? resumePickWithoutCommit(repo)
+          : { repo: continueIn(repo, random.hex(40), Date.now()), conflicts: [] };
+
+      if (outcome.repo === repo) return repo.repository;
+
       const named = operation.kind !== 'none' && operation.kind !== 'bisect';
       const params: Readonly<Record<string, string | number>> = named
         ? { source: operation.source, target: operation.target }
         : {};
 
       // El punto conserva el estado resuelto que precedía a Continuar.
-      return store(
-        remember(
-          repo,
-          next,
-          repo.stashRecovery ? 'undo.applyStash' : `undo.${named ? operation.kind : 'merge'}`,
-          params,
-        ),
-      ).repository;
+      const next = remember(
+        repo,
+        outcome.repo,
+        repo.stashRecovery ? 'undo.applyStash' : `undo.${named ? operation.kind : 'merge'}`,
+        params,
+      );
+      if (outcome.conflicts.length > 0) stopAt({ ...outcome, repo: next });
+      return store(next).repository;
     },
 
     abortOperation: async (id, query) => {
@@ -1431,11 +1436,12 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         return store(remember(repo, finishStashRecoveryIn(repo), 'undo.quit', {})).repository;
       }
       const { recoveryOperation: _recovery, ...status } = repo.status;
+      const { pendingCherryPick: _pending, ...rest } = repo;
       return store(
         remember(
           repo,
           {
-            ...repo,
+            ...rest,
             repository: { ...repo.repository, operation: { kind: 'none' } },
             status,
             conflicts: new Map(),
@@ -3720,6 +3726,10 @@ function conflictErrorFor(operation: RepoOperation, count: number): GitOperation
     );
   }
 
+  if (operation.kind === 'cherryPick' && operation.noCommit) {
+    return new GitOperationError('cherryPick.conflict', { sha: source, target, count }, { output });
+  }
+
   return new GitOperationError('merge.conflict', { source, target, count }, { output });
 }
 
@@ -3846,6 +3856,117 @@ function invertChange(change: FileChange): FileChange {
     insertions: change.deletions,
     deletions: change.insertions,
   };
+}
+
+function pickWithoutCommit(repo: MockRepo, commits: readonly Commit[], mainline = 1): Integration {
+  const head = revisionSnapshot(repo, repo.refs.head.sha);
+  const index = new Map(head);
+  applySnapshotChanges(index, repo.status.staged);
+  const unstagedPaths = new Set(repo.status.unstaged.map(({ path }) => path));
+
+  let next = repo;
+  for (const [position, commit] of commits.entries()) {
+    const base = revisionSnapshot(repo, commit.parents[mainline - 1] ?? null);
+    const theirs = revisionSnapshot(repo, commit.sha);
+    const incoming = snapshotDifference(base, theirs);
+    if (
+      incoming.some(
+        ({ path, previousPath }) =>
+          unstagedPaths.has(path) ||
+          (previousPath !== undefined && unstagedPaths.has(previousPath)),
+      )
+    ) {
+      throw new GitOperationError(
+        'unknown',
+        {},
+        {
+          output: 'Your local changes would be overwritten by cherry-pick.',
+        },
+      );
+    }
+    const ours = snapshotDifference(base, index).filter(
+      ({ path }) => index.get(path)?.identity !== theirs.get(path)?.identity,
+    );
+    const found = clashes(ours, incoming);
+    const conflictingPaths = new Set(found.map(({ path }) => path));
+    const applied = new Set<string>();
+    for (const file of incoming) {
+      if (conflictingPaths.has(file.path)) continue;
+      if (file.change === 'renamed' && file.previousPath) {
+        index.delete(file.previousPath);
+        applied.add(file.previousPath);
+      }
+      const result = theirs.get(file.path);
+      if (result?.identity === index.get(file.path)?.identity) continue;
+      if (result) index.set(file.path, result);
+      else index.delete(file.path);
+      applied.add(file.path);
+    }
+
+    if (applied.size > 0) {
+      const updated = snapshotDifference(head, index).filter(({ path }) => applied.has(path));
+      const staging = new Map(next.staging);
+      const discarded = new Map(next.discarded);
+      const resolved = new Map(next.resolved);
+      for (const path of applied) {
+        staging.delete(path);
+        discarded.delete(path);
+        resolved.delete(path);
+      }
+      for (const { path } of updated) staging.set(path, 'all');
+      next = {
+        ...next,
+        staging,
+        discarded,
+        resolved,
+        status: statusOf(
+          [...next.status.staged.filter(({ path }) => !applied.has(path)), ...updated],
+          next.status.unstaged,
+          [],
+        ),
+      };
+    }
+    if (found.length > 0) {
+      const source = shortSha(commit.sha);
+      const target = headName(repo);
+      const pendingCherryPick = commits.slice(position + 1);
+      const operation = {
+        kind: 'cherryPick',
+        source,
+        target,
+        sha: commit.sha,
+        noCommit: true,
+        pendingCommitCount: pendingCherryPick.length,
+      } as const;
+      return {
+        repo: {
+          ...stopWith(next, operation, found, target, source),
+          beforeOperation: repo.beforeOperation ?? repo,
+          pendingCherryPick,
+        },
+        conflicts: found.map(({ path }) => path),
+      };
+    }
+  }
+
+  if (next.repository.operation.kind === 'none') return { repo: next, conflicts: [] };
+
+  const { pendingCherryPick: _pending, ...done } = next;
+  return {
+    repo: {
+      ...done,
+      repository: { ...next.repository, operation: { kind: 'none' } },
+      beforeOperation: null,
+    },
+    conflicts: [],
+  };
+}
+
+function resumePickWithoutCommit(repo: MockRepo): Integration {
+  if (repo.status.conflicted.length > 0) {
+    throw conflictErrorFor(repo.repository.operation, repo.status.conflicted.length);
+  }
+  return pickWithoutCommit(repo, repo.pendingCherryPick ?? []);
 }
 
 /**

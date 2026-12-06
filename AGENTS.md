@@ -161,6 +161,22 @@ para las rutas sin seguimiento. El visor de archivo lee el blob que resolvió el
 también para archivos truncados; no buscar esos archivos en disco ni en el árbol
 rastreado del stash. DiffSource.commit conserva la comparación contra el primer padre.
 
+GitPort.cherryPick con noCommit aplica la selección en el orden confirmado y
+deja los cambios en el índice con HEAD fijo. En conflictos, continuar aplica
+los commits pendientes sin crear un commit. Conservar el staging cierra la
+secuencia y mantiene lo aplicado hasta ese punto. El aborto restaura los
+cambios que pertenecen a la operación y conserva el trabajo previo y ajeno.
+Al resolver los conflictos de un cherry-pick sin commit, ofrecer la acción de
+cierre en Resolver. Mostrar la opción de omitir únicamente si quedan commits
+por aplicar o si GitThul no puede determinar cuántos quedan.
+Acotar el checkpoint a las rutas que Git puede modificar cuando se pueda
+determinar su alcance. Usar una captura completa ante escrituras de alcance incierto.
+La proyección de un cherry-pick individual con merge-tree escribe objetos solo
+en un almacén temporal. Si Git proyecta una ruta que no existía en los árboles
+de entrada, usar una captura completa para cubrir los nombres que genere.
+Para omitir un cherry-pick sin commit, verificar el delta de cada commit contra
+su padre y el contenido y modo de las rutas afectadas en el índice.
+
 El grafo del historial de archivo proyecta ancestros por cada padre real.
 FileHistoryEntry.parentConnections alimenta el dibujo en orden topológico y
 Commit.parents sigue siendo el dato que gobierna el diff. Solo kind=change
@@ -230,6 +246,10 @@ conflicto ni activa los espacios de edición reservados al clic izquierdo.
 El diff oculta el cursor de escritura. Al pulsar texto en la otra columna,
 conserva la posición visible al cambiar el foco, antes de resolver la selección.
 
+Resolver comprueba una vez por operación si hay resoluciones automáticas. El
+checkpoint solo cubre las rutas con una resolución prevista. Revalidar las
+etapas del índice antes de aplicar el plan.
+
 Resolver alinea las líneas por contenido y conserva sus terminadores originales.
 La clave equipara CRLF/LF y conserva la presencia del salto final para no alinear
 una última línea sin terminador con una repetición completa dentro del archivo.
@@ -297,6 +317,10 @@ checkpoints persistentes; las capturas locales pequeñas siguen en memoria. Mant
 capturas de alcance limitado para operaciones predecibles y completas para terminal,
 integraciones, hooks, auto-stash y otras escrituras cuyo alcance no se conoce antes.
 Cubrir colisiones con ignorados, flags del índice y los tres padres de un stash.
+La limpieza automática comprueba los límites de cantidad, tamaño y edad antes de
+validar los hashes. Toda eliminación sigue exigiendo la validación completa.
+Verificar cada objeto compartido una vez por recorrido e iniciar el intervalo
+entre limpiezas automáticas al terminar cada recorrido.
 
 Antes de cambiar de revisión con auto-stash, verificar que Git dejó limpio el
 trabajo rastreado. Si tras el guardado persisten cambios, cancelar el checkout

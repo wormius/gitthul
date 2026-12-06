@@ -30,6 +30,8 @@ type ConflictListsProps = ConflictListsBaseProps &
     | {
         kind: 'operation';
         operation: 'merge' | 'rebase' | 'cherryPick' | 'revert';
+        cherryPickNoCommit?: boolean;
+        pendingCommitCount?: number;
         onApply: () => void;
       }
     | {
@@ -57,6 +59,9 @@ export function ConflictLists(props: ConflictListsProps) {
   const { status, ours, theirs, onMarkResolved, onUnresolve, onOpenResolved } = props;
   const { t } = useI18n();
   const gestures = useGestures();
+  const cherryPickNoCommit = props.kind === 'operation' && props.cherryPickNoCommit === true;
+  const pendingCommitCount = props.kind === 'operation' ? props.pendingCommitCount : undefined;
+  const hasConflicts = status.conflicted.length > 0;
 
   const selected = useResolveStore((state) => state.selected);
   const setSelected = useResolveStore((state) => state.setSelected);
@@ -75,6 +80,23 @@ export function ConflictLists(props: ConflictListsProps) {
     () => status.staged.filter((change) => resolvedPaths.has(change.path)),
     [resolvedPaths, status.staged],
   );
+
+  const finishLabel = () => {
+    if (cherryPickNoCommit) {
+      if (pendingCommitCount === 0) return t('resolve.close.finishNoCommit');
+      if (pendingCommitCount !== undefined) return t('resolve.close.applyPendingCommits');
+      return t('working.operationBanner.continueNoCommit');
+    }
+    if (props.kind === 'standalone') return '';
+    if (props.kind === 'stash' && props.operation === 'autoStash') {
+      return t('resolve.stash.finishAutoStash');
+    }
+
+    const operation = props.operation === 'apply' ? 'stashApply' : props.operation;
+    return t('resolve.close.finishKind', {
+      operation: t(`working.operationBanner.kind.${operation}`),
+    });
+  };
 
   const conflictLabel = t('resolve.lists.conflicted');
   const resolvedLabel = t('resolve.lists.resolved');
@@ -154,22 +176,29 @@ export function ConflictLists(props: ConflictListsProps) {
           { count: status.conflicted.length },
         )}
       </header>
-      <header className={styles.operation}>
-        <span className={styles.operationTitle}>
-          {props.kind === 'operation'
-            ? t('resolve.operation.title', { source: theirs, target: ours })
-            : props.kind === 'stash'
+      {(!cherryPickNoCommit || hasConflicts) && (
+        <header className={styles.operation}>
+          <span className={styles.operationTitle}>
+            {props.kind === 'operation'
               ? t(
-                  props.operation === 'autoStash'
-                    ? 'resolve.stash.autoStashTitle'
-                    : props.operation === 'pop'
-                      ? 'resolve.stash.popTitle'
-                      : 'resolve.stash.applyTitle',
-                  { target: ours },
+                  cherryPickNoCommit
+                    ? 'working.operationBanner.cherryPickNoCommit'
+                    : 'resolve.operation.title',
+                  { source: theirs, target: ours },
                 )
-              : t('resolve.standalone.title', { target: ours })}
-        </span>
-      </header>
+              : props.kind === 'stash'
+                ? t(
+                    props.operation === 'autoStash'
+                      ? 'resolve.stash.autoStashTitle'
+                      : props.operation === 'pop'
+                        ? 'resolve.stash.popTitle'
+                        : 'resolve.stash.applyTitle',
+                    { target: ours },
+                  )
+                : t('resolve.standalone.title', { target: ours })}
+          </span>
+        </header>
+      )}
 
       <FileListToolbar
         filter={filter}
@@ -206,35 +235,25 @@ export function ConflictLists(props: ConflictListsProps) {
           <Button
             size="sm"
             className={styles.finishAction}
-            disabled={status.conflicted.length > 0}
+            disabled={hasConflicts}
             onClick={props.onApply}
           >
-            {props.kind === 'stash' && props.operation === 'autoStash'
-              ? t('resolve.stash.finishAutoStash')
-              : t('resolve.close.finishKind', {
-                  operation: t(
-                    `working.operationBanner.kind.${
-                      props.kind === 'stash'
-                        ? props.operation === 'autoStash'
-                          ? 'autoStash'
-                          : props.operation === 'pop'
-                            ? 'pop'
-                            : 'stashApply'
-                        : props.operation
-                    }` as const,
-                  ),
-                })}
+            {finishLabel()}
           </Button>
-          {(props.kind === 'operation' || props.kind === 'stash') && (
+          {(!cherryPickNoCommit || pendingCommitCount !== 0) && (
             <Button
               size="sm"
               variant="ghost"
-              disabled={status.conflicted.length > 0}
+              disabled={hasConflicts}
               onClick={() => {
                 gestures.run('resolve.keepStaged');
               }}
             >
-              {t('resolve.close.keepStaged')}
+              {t(
+                cherryPickNoCommit
+                  ? 'resolve.close.keepStagedNoCommit'
+                  : 'resolve.close.keepStaged',
+              )}
             </Button>
           )}
         </footer>

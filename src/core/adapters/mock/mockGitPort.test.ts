@@ -1882,6 +1882,127 @@ describe('rebasar', () => {
 });
 
 describe('cherry-pick y revertir', () => {
+  function pickFixture(conflict: boolean) {
+    const world = fixtureWorld.buildWorld();
+    const repo = world.repos.get('gitthul')!;
+    const template = repo.history.commits[0]!;
+    const added = (path: string): FileChange => ({
+      path,
+      change: 'added',
+      binary: false,
+      insertions: 2,
+      deletions: 0,
+    });
+    const image = { ...added('diagram.png'), binary: true };
+    const modifiedImage = { ...image, change: 'modified' as const };
+    const staged = [added('already-staged.txt')];
+    const unstaged = [{ ...added('local.txt'), change: 'untracked' as const }];
+    const status = { staged, unstaged, conflicted: [], clean: false };
+    const head = conflict ? 'ours' : 'base';
+    const commits = [
+      { ...template, sha: 'base', parents: [] },
+      { ...template, sha: 'ours', parents: ['base'] },
+      { ...template, sha: 'first', parents: ['base'] },
+      { ...template, sha: 'second', parents: ['first'] },
+      { ...template, sha: 'last', parents: ['second'] },
+    ];
+    vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+      ...world,
+      repos: new Map(world.repos).set('gitthul', {
+        ...repo,
+        refs: { ...repo.refs, head: { ...repo.refs.head, sha: head } },
+        history: {
+          ...repo.history,
+          commits: [...commits].reverse(),
+          byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+          filesBySha: new Map([
+            ['base', [image]],
+            ['ours', [{ ...modifiedImage }]],
+            ['first', [added('first.txt')]],
+            ['second', [modifiedImage]],
+            ['last', [added('last.txt')]],
+          ]),
+        },
+        status,
+        staging: new Map(staged.map(({ path }) => [path, 'all'])),
+      }),
+    });
+    return { head, status };
+  }
+
+  it('acumula varios cherry-picks en staging sin mover HEAD y conserva el WIP previo', async () => {
+    const id = 'gitthul';
+    const { head, status } = pickFixture(false);
+
+    await git.cherryPick(id, ['first', 'second', 'last'], { noCommit: true });
+    expect((await git.readRefs(id)).head.sha).toBe(head);
+    expect((await git.readRepository(id)).operation.kind).toBe('none');
+    const applied = await git.readStatus(id);
+    expect(applied.staged.map(({ path }) => path)).toEqual([
+      'already-staged.txt',
+      'first.txt',
+      'diagram.png',
+      'last.txt',
+    ]);
+    expect(applied.unstaged).toEqual(status.unstaged);
+    const stagedDiff = await git.readDiff(id, { path: 'first.txt', source: { kind: 'index' } });
+    expect(stagedDiff.content.kind === 'text' && stagedDiff.content.hunks.length).toBeGreaterThan(
+      0,
+    );
+    await git.undo(id);
+    expect(await git.readStatus(id)).toEqual(status);
+    await git.redo(id);
+    expect(await git.readStatus(id)).toEqual(applied);
+  });
+
+  it.each([
+    ['continue', 0],
+    ['continue', 1],
+    ['abort', 1],
+    ['quit', 1],
+  ] as const)(
+    'resuelve el estado de un cherry-pick sin commit al elegir %s con %i pendientes',
+    async (action, pendingCommitCount) => {
+      const id = 'gitthul';
+      const { head, status } = pickFixture(true);
+      const selection = ['first', 'second', ...(pendingCommitCount ? ['last'] : [])];
+
+      await expect(git.cherryPick(id, selection, { noCommit: true })).rejects.toMatchObject({
+        code: 'cherryPick.conflict',
+        params: { sha: 'second', count: 1 },
+      });
+      expect((await git.readRepository(id)).operation).toMatchObject({
+        kind: 'cherryPick',
+        sha: 'second',
+        noCommit: true,
+        pendingCommitCount,
+      });
+      expect((await git.readStatus(id)).staged.map(({ path }) => path)).toEqual([
+        'already-staged.txt',
+        'first.txt',
+      ]);
+
+      if (action === 'abort') {
+        await git.abortOperation(id);
+        expect(await git.readStatus(id)).toEqual(status);
+      } else {
+        await git.markConflictResolved(id, 'diagram.png');
+        await (action === 'continue' ? git.continueOperation(id) : git.quitOperation(id));
+        const applied = await git.readStatus(id);
+        expect(applied.staged.map(({ path }) => path)).toEqual([
+          'already-staged.txt',
+          'first.txt',
+          'diagram.png',
+          ...(action === 'continue' && pendingCommitCount ? ['last.txt'] : []),
+        ]);
+        expect(applied.unstaged).toEqual(status.unstaged);
+        expect(applied.conflicted).toEqual([]);
+      }
+      expect((await git.readRepository(id)).operation.kind).toBe('none');
+      expect((await git.readRefs(id)).head.sha).toBe(head);
+    },
+  );
+
   it('rechaza una línea principal ausente o imposible antes de escribir', async () => {
     const commits = (await git.readCommits('gitthul', { limit: 200 })).commits;
     const merge = commits.find(isMerge);

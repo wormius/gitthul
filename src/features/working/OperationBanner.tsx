@@ -8,7 +8,7 @@ import styles from './OperationBanner.module.css';
 interface OperationBannerProps {
   operation: RepoOperation;
   hasConflicts?: boolean;
-  onContinue: () => void;
+  onContinue?: () => void;
   onAbort: () => void;
   onMarkAllResolved?: () => void;
 }
@@ -32,23 +32,21 @@ export function OperationBanner({
 
   if (operation.kind === 'none' || operation.kind === 'bisect') return null;
 
-  const titleKey = {
-    merge: 'working.operationBanner.merge',
-    rebase: 'working.operationBanner.rebase',
-    cherryPick: 'working.operationBanner.cherryPick',
-    revert: 'working.operationBanner.revert',
-  }[operation.kind] as
-    | 'working.operationBanner.merge'
-    | 'working.operationBanner.rebase'
-    | 'working.operationBanner.cherryPick'
-    | 'working.operationBanner.revert';
-
-  const operationName = t(`working.operationBanner.kind.${operation.kind}` as const);
+  const noCommit = operation.kind === 'cherryPick' && operation.noCommit === true;
+  const operationKey = noCommit ? 'cherryPickNoCommit' : operation.kind;
+  const operationName = t(`working.operationBanner.kind.${operationKey}`);
+  const titleKey =
+    noCommit && !onContinue
+      ? 'working.operationBanner.cherryPickResolution'
+      : (`working.operationBanner.${operationKey}` as const);
   const title = hasConflicts
     ? t('working.operationBanner.conflictGenerated', { operation: operationName })
     : operation.kind === 'merge'
       ? t('working.operationBanner.mergeReady')
-      : t(titleKey, { source: operation.source, target: operation.target });
+      : t(titleKey, {
+          source: operation.source,
+          target: operation.target,
+        });
 
   return (
     <Banner
@@ -57,12 +55,14 @@ export function OperationBanner({
       title={title}
       actions={
         <div className={styles.actions}>
-          {!hasConflicts && (
+          {!hasConflicts && onContinue && (
             <Button size="sm" variant="primary" onClick={onContinue}>
               {t(
                 operation.kind === 'merge'
                   ? 'working.operationBanner.commitMerge'
-                  : 'working.operationBanner.continue',
+                  : noCommit
+                    ? 'working.operationBanner.continueNoCommit'
+                    : 'working.operationBanner.continue',
               )}
             </Button>
           )}

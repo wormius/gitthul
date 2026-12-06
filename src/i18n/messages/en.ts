@@ -905,6 +905,10 @@ export const en: Messages = {
   'working.dialog.cherryPick.description':
     '{count} commits are applied on top of {branch}, each with a new SHA.',
   'working.dialog.cherryPick.confirm': 'Apply {count} commits onto {branch}',
+  'working.dialog.cherryPick.noCommit': 'Apply without committing',
+  'working.dialog.cherryPick.noCommitDescription':
+    'The changes will be staged so you can commit them manually.',
+  'working.dialog.cherryPick.noCommitConfirm': 'Stage changes',
   'working.dialog.revert.title': 'Revert {count} commits on {branch}',
   'working.dialog.revert.description':
     '{count} new commits will be created on {branch} to undo the changes from the selected commits.',
@@ -1189,6 +1193,7 @@ export const en: Messages = {
   'working.status.worktreeUnknown': 'GitThul does not know the worktree {worktree} at {path} yet',
   'working.status.fetched': 'Fetched from {remote}',
   'working.status.cherryPicked': '{count} commits were applied',
+  'working.status.cherryPickedNoCommit': 'Cherry-pick completed without creating commits',
   'working.status.reverted': '{count} commits were reverted',
   'working.status.resetSoft': 'Reset --soft to {sha}; staging area and working tree preserved',
   'working.status.resetMixed':
@@ -1281,16 +1286,22 @@ export const en: Messages = {
   'working.operationBanner.merge': 'Merge of {source} into {target} in progress',
   'working.operationBanner.rebase': 'Rebase of {target} onto {source} in progress',
   'working.operationBanner.cherryPick': 'Cherry-pick of {source} onto {target} in progress',
+  'working.operationBanner.cherryPickResolution':
+    'Cherry-pick of {source} onto {target} without committing',
+  'working.operationBanner.cherryPickNoCommit':
+    'Cherry-pick without committing from {source} onto {target} in progress',
   'working.operationBanner.revert': 'Revert of {source} on {target} in progress',
   'working.operationBanner.mergeReady': 'No conflicts. The merge commit still needs to be created.',
   'working.operationBanner.commitMerge': 'Create merge commit',
   'working.operationBanner.continue': 'Continue',
+  'working.operationBanner.continueNoCommit': 'Continue without committing',
   'working.operationBanner.abort': 'Abort',
   'working.operationBanner.abortKind': 'Abort {operation}',
   'working.operationBanner.conflictGenerated': 'The {operation} attempt generated conflicts',
   'working.operationBanner.kind.merge': 'merge',
   'working.operationBanner.kind.rebase': 'rebase',
   'working.operationBanner.kind.cherryPick': 'cherry-pick',
+  'working.operationBanner.kind.cherryPickNoCommit': 'cherry-pick without committing',
   'working.operationBanner.kind.revert': 'revert',
   'working.operationBanner.kind.pop': 'stash pop',
   'working.operationBanner.kind.stashApply': 'stash apply',
@@ -1630,7 +1641,10 @@ export const en: Messages = {
   'resolve.kind.addedByThem': 'It only exists in {theirs}',
   'resolve.close.apply': 'Finish {source} into {target}',
   'resolve.close.finishKind': 'Finish {operation}',
+  'resolve.close.finishNoCommit': 'Finish and keep changes staged',
+  'resolve.close.applyPendingCommits': 'Apply pending commits',
   'resolve.close.keepStaged': 'Leave staged',
+  'resolve.close.keepStagedNoCommit': 'Keep staged changes and skip the rest',
   'resolve.close.abort': 'Abort {source} into {target}',
   'gesture.resolve.unresolve': 'Unresolve {count} files',
   'gesture.resolve.unresolveNone': 'Unresolve the selection',

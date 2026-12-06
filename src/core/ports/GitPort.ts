@@ -483,11 +483,11 @@ export interface GitPort {
     options?: { precondition?: IntegrationPrecondition },
     query?: GitQuery,
   ) => Promise<Repository>;
-  /** Los commits en el orden dado: quien los seleccionó sabe cuál va primero. */
+  /** Los commits en el orden dado. Con `noCommit`, sus cambios quedan en staging. */
   cherryPick: (
     id: RepoId,
     shas: readonly Sha[],
-    options?: { precondition?: CommitSequencePrecondition; mainline?: number },
+    options?: { precondition?: CommitSequencePrecondition; mainline?: number; noCommit?: boolean },
     query?: GitQuery,
   ) => Promise<Repository>;
   revert: (

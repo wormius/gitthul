@@ -335,6 +335,7 @@ export function createTauriGitPort(
           shas,
           precondition,
           mainline: options?.mainline ?? null,
+          ...(options?.noCommit === true ? { noCommit: true } : {}),
         },
         queryOptions,
       );

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::Arc,
@@ -27,6 +27,7 @@ const META: &[&str] = &[
     "rebase-merge",
     "rebase-apply",
     "sequencer",
+    super::no_commit_pick::STATE_FILE,
     "logs/refs/stash",
     "config",
     "config.worktree",
@@ -84,7 +85,9 @@ fn command(repository: &Path) -> Command {
         .env("LC_ALL", "C");
     c
 }
-fn internal_ref_command(repository: &Path) -> Result<(Command, tempfile::TempDir), UndoError> {
+pub(super) fn internal_ref_command(
+    repository: &Path,
+) -> Result<(Command, tempfile::TempDir), UndoError> {
     // Capturing/restoring private references is internal bookkeeping. User
     // reference hooks still run for the real Git operation, but must not mutate
     // the worktree while a checkpoint is being captured or restored.
@@ -390,6 +393,357 @@ fn hooks_require_full(repository: &Path, hooks: &[&str]) -> Result<bool, UndoErr
 pub(super) fn index_write_requires_full(repository: &Path) -> Result<bool, UndoError> {
     hooks_require_full(repository, &["post-index-change"])
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CherryPickConfig {
+    Plain,
+    CheckAttributes,
+    Full,
+}
+
+fn cherry_pick_config(repository: &Path) -> Result<CherryPickConfig, UndoError> {
+    if checkout_requires_full(repository)?
+        || git_path(repository, "rr-cache")?.exists()
+        // Names that only differ in case may denote one working file on
+        // case-insensitive filesystems even if the index contains both.
+        || cfg!(windows)
+    {
+        return Ok(CherryPickConfig::Full);
+    }
+    let options = r"^(merge\..+\.driver|filter\..+\.(clean|smudge|process)|merge\.(default|renormalize)|rerere\.enabled|core\.(ignorecase|sparsecheckout|fsmonitor))$";
+    let settings = command(repository)
+        .args(["config", "--null", "--get-regexp", options])
+        .output()
+        .map_err(|_| UndoError::GitFailed)?;
+    let mut config = CherryPickConfig::Plain;
+    match settings.status.code() {
+        Some(1) => return Ok(config),
+        Some(0) => (),
+        _ => return Ok(CherryPickConfig::Full),
+    }
+    for entry in settings
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some(newline) = entry.iter().position(|byte| *byte == b'\n') else {
+            return Ok(CherryPickConfig::Full);
+        };
+        let (name, value) = (&entry[..newline], &entry[newline + 1..]);
+        match name {
+            b"core.ignorecase"
+            | b"core.sparsecheckout"
+            | b"core.fsmonitor"
+            | b"merge.renormalize"
+            | b"rerere.enabled"
+                if matches!(
+                    value.trim_ascii().to_ascii_lowercase().as_slice(),
+                    b"false" | b"no" | b"off" | b"0" | b"",
+                ) =>
+            {
+                ()
+            }
+            b"merge.default"
+            | b"core.ignorecase"
+            | b"core.sparsecheckout"
+            | b"core.fsmonitor"
+            | b"merge.renormalize"
+            | b"rerere.enabled" => return Ok(CherryPickConfig::Full),
+            // A globally configured filter (such as Git LFS) does not run
+            // unless an effective attribute selects it for the paths at hand.
+            _ => config = CherryPickConfig::CheckAttributes,
+        }
+    }
+    Ok(config)
+}
+
+fn cherry_pick_attributes_may_run_programs(
+    repository: &Path,
+    paths: &BTreeSet<String>,
+    parent: &str,
+    commit: &str,
+) -> Result<bool, UndoError> {
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    if paths
+        .iter()
+        .any(|path| path.rsplit('/').next() == Some(".gitattributes"))
+    {
+        // A preceding pick may change which program applies to a later pick.
+        return Ok(true);
+    }
+    let mut names = tempfile::tempfile().map_err(|_| UndoError::GitFailed)?;
+    for path in paths {
+        names
+            .write_all(path.as_bytes())
+            .and_then(|_| names.write_all(&[0]))
+            .map_err(|_| UndoError::GitFailed)?;
+    }
+    let base = format!("--source={parent}");
+    let incoming = format!("--source={commit}");
+    for source in [
+        None,
+        Some("--cached"),
+        Some(base.as_str()),
+        Some(incoming.as_str()),
+    ] {
+        names
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| UndoError::GitFailed)?;
+        let input = names.try_clone().map_err(|_| UndoError::GitFailed)?;
+        let result = command(repository)
+            .args(["check-attr", "-z", "--all", "--stdin"])
+            .args(source)
+            .stdin(Stdio::from(input))
+            .output()
+            .map_err(|_| UndoError::GitFailed)?;
+        if !result.status.success() {
+            // Older Git versions may not support checking another tree.
+            return Ok(true);
+        }
+        if let Some(attributes) = result.stdout.strip_suffix(&[0]) {
+            let columns: Vec<_> = attributes.split(|byte| *byte == 0).collect();
+            if columns.len() % 3 != 0
+                || columns
+                    .chunks_exact(3)
+                    .any(|triple| matches!(triple[1], b"filter" | b"merge"))
+            {
+                return Ok(true);
+            }
+        } else if !result.stdout.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+struct CherryPickPaths {
+    paths: BTreeSet<String>,
+    new_entries: BTreeSet<Vec<u8>>,
+    used_preview: bool,
+}
+
+/// A single no-commit pick merges its parent, the current index and the
+/// selected tree. When the index tree is HEAD, merge-tree can project this
+/// operation without touching the index or worktree.
+fn cherry_pick_merge_preview(
+    repository: &Path,
+    parent: &str,
+    commit: &str,
+) -> Option<BTreeSet<String>> {
+    let same_index = command(repository)
+        .args([
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "HEAD",
+            "--",
+        ])
+        .output()
+        .ok()?
+        .status
+        .success();
+    if !same_index {
+        return None;
+    }
+
+    let original = git_path(repository, "objects").ok()?.canonicalize().ok()?;
+    let original = original.to_str()?;
+    if original.contains(['\r', '\n']) {
+        return None;
+    }
+    // merge-tree writes temporary trees/blobs. Keep them outside the real
+    // object database, and never allow a promisor remote to fetch for a preview.
+    let directory = tempfile::tempdir().ok()?;
+    let info = directory.path().join("info");
+    fs::create_dir(&info).ok()?;
+    fs::write(info.join("alternates"), format!("{original}\n")).ok()?;
+    let run = |args: &[&str]| {
+        command(repository)
+            .args(args)
+            .env("GIT_OBJECT_DIRECTORY", directory.path())
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .output()
+            .ok()
+    };
+    let base = format!("--merge-base={parent}");
+    let output = run(&[
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        &base,
+        "HEAD",
+        commit,
+    ])?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return None;
+    }
+    let end = output.stdout.iter().position(|byte| *byte == 0)?;
+    let tree = std::str::from_utf8(&output.stdout[..end]).ok()?;
+    if !matches!(tree.len(), 40 | 64) || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut selected = path_list(&output.stdout[end + 1..]).ok()?;
+    let delta = run(&[
+        "diff",
+        "--name-only",
+        "--no-ext-diff",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-z",
+        "HEAD",
+        tree,
+        "--",
+    ])?;
+    if !delta.status.success() {
+        return None;
+    }
+    selected.extend(path_list(&delta.stdout).ok()?);
+
+    // Git synthesizes aliases when a file conflicts with a directory.
+    // Native cherry-pick uses different labels, so an invented path in the
+    // preview cannot prove the name that the real operation writes.
+    let mut unknown = selected.clone();
+    for tree in ["HEAD", parent, commit] {
+        if unknown.is_empty() {
+            break;
+        }
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            tree,
+            "--",
+        ];
+        args.extend(unknown.iter().map(String::as_str));
+        let input = run(&args)?;
+        if !input.status.success() {
+            return None;
+        }
+        let known = path_list(&input.stdout).ok()?;
+        unknown.retain(|path| !known.contains(path));
+    }
+    unknown.is_empty().then_some(selected)
+}
+
+fn cherry_pick_paths(
+    repository: &Path,
+    commit: &str,
+    mainline: Option<usize>,
+    config: CherryPickConfig,
+    allow_preview: bool,
+) -> Result<Option<CherryPickPaths>, UndoError> {
+    let parent = format!("{commit}^{}", mainline.unwrap_or(1));
+    let args = [
+        "diff",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "--ignore-submodules=none",
+        "-z",
+        &parent,
+        commit,
+        "--",
+    ];
+    let Ok(raw) = output(repository, &args) else {
+        // An initial commit has no parent. Preserve the complete capture for
+        // this and for any other comparison Git could not complete.
+        return Ok(None);
+    };
+    let mut selected = BTreeSet::new();
+    let mut new_entries = BTreeSet::new();
+    let mut adds_files = false;
+    let mut fields = raw
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    while let Some(summary) = fields.next() {
+        let path = fields.next().ok_or(UndoError::GitFailed)?;
+        let path = std::str::from_utf8(path).map_err(|_| UndoError::GitFailed)?;
+        let summary: Vec<_> = summary.split(|byte| *byte == b' ').collect();
+        match summary.as_slice() {
+            [b":100644" | b":100755", b"100644" | b"100755", _, _, b"M"] => (),
+            [b":000000", b"100644" | b"100755", _, _, b"A"] => adds_files = true,
+            // Deletions can be part of renames. Type changes and submodules
+            // also have writes we cannot bound by these literal path names.
+            _ => return Ok(None),
+        }
+        // Match the exact stage-zero index representation. Using full Git
+        // object IDs and modes distinguishes content, type and permission.
+        let mut entry = summary[1].to_vec();
+        entry.push(b' ');
+        entry.extend_from_slice(summary[3]);
+        entry.extend_from_slice(b" 0\t");
+        entry.extend_from_slice(path.as_bytes());
+        new_entries.insert(entry);
+        selected.insert(path.to_owned());
+    }
+    let structural = structural_interaction(
+        repository,
+        &["--cached", "--ignore-submodules=none", &parent],
+        &selected,
+        adds_files,
+    )?;
+    if structural {
+        // An index-side rename can move an incoming modification. Trust a
+        // projection of Git's merge only under the single-pick restrictions.
+        if !allow_preview || config != CherryPickConfig::Plain {
+            return Ok(None);
+        }
+        let Some(projected) = cherry_pick_merge_preview(repository, &parent, commit) else {
+            return Ok(None);
+        };
+        selected.extend(projected);
+    }
+    if config == CherryPickConfig::CheckAttributes
+        && cherry_pick_attributes_may_run_programs(repository, &selected, &parent, commit)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(CherryPickPaths {
+        paths: selected,
+        new_entries,
+        used_preview: structural,
+    }))
+}
+
+fn cherry_pick_already_applied(
+    repository: &Path,
+    mut expected: BTreeSet<Vec<u8>>,
+) -> Result<bool, UndoError> {
+    let repo = gix::open(repository).map_err(|_| UndoError::GitFailed)?;
+    if repo.workdir().is_none()
+        || git_paths(repository, &["sequencer", "index.lock"])?
+            .iter()
+            .any(|path| path.exists())
+    {
+        return Ok(false);
+    }
+    // A stand-alone conflict, such as a failed terminal stash pop, is not
+    // always exposed as a repository operation. Never bypass it as a no-op.
+    let index = output(repository, &["ls-files", "--stage", "-z"])?;
+    for entry in index
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some(header) = entry.split(|byte| *byte == b'\t').next() else {
+            return Ok(false);
+        };
+        if !header.ends_with(b" 0") {
+            return Ok(false);
+        }
+        expected.remove(entry);
+    }
+    Ok(expected.is_empty())
+}
+
 fn hidden_index_paths(repository: &Path) -> Result<BTreeSet<String>, UndoError> {
     let entries = output(repository, &["ls-files", "-v", "-z"])?;
     let mut paths = BTreeSet::new();
@@ -1247,6 +1601,87 @@ impl Checkpoint {
             Some(paths) => Self::capture_selected(repository, paths),
             None => Self::capture(repository, &[target.to_owned()]),
         }
+    }
+
+    pub(super) fn capture_cherry_pick(
+        repository: &Path,
+        shas: &[String],
+        mainline: Option<usize>,
+    ) -> Result<Arc<Self>, UndoError> {
+        Self::prepare_cherry_pick(repository, shas, mainline, false)?.ok_or(UndoError::GitFailed)
+    }
+
+    pub(super) fn prepare_cherry_pick(
+        repository: &Path,
+        shas: &[String],
+        mainline: Option<usize>,
+        allow_noop: bool,
+    ) -> Result<Option<Arc<Self>>, UndoError> {
+        if shas.is_empty() {
+            return Self::capture_refs(repository).map(Some);
+        }
+        let config = cherry_pick_config(repository)?;
+        if config == CherryPickConfig::Full {
+            return Self::capture(repository, shas).map(Some);
+        }
+        let index = index_signature(repository)?;
+        let mut selected = BTreeSet::new();
+        let mut new_entries = BTreeSet::new();
+        let mut can_skip = allow_noop;
+        for sha in shas {
+            let Some(pick) = cherry_pick_paths(
+                repository,
+                sha,
+                mainline,
+                config,
+                allow_noop && shas.len() == 1,
+            )?
+            else {
+                return Self::capture(repository, shas).map(Some);
+            };
+            if pick
+                .paths
+                .iter()
+                .any(|path| !selected.contains(path) && paths_overlap(path, &selected))
+            {
+                return Self::capture(repository, shas).map(Some);
+            }
+            can_skip &= !pick.used_preview;
+            selected.extend(pick.paths);
+            new_entries.extend(pick.new_entries);
+        }
+        // If any commit needs a different result at the same path, those
+        // stage-zero rows cannot all coexist. Keep the whole native sequence.
+        if can_skip
+            && cherry_pick_already_applied(repository, new_entries)?
+            && index_signature(repository)? == index
+        {
+            return Ok(None);
+        }
+        let checkpoint = Self::capture_selected(repository, selected)?;
+        if checkpoint.index_signature != index {
+            return Err(UndoError::Stale);
+        }
+        Ok(Some(checkpoint))
+    }
+
+    pub(super) fn has_worktree_scope(&self) -> bool {
+        self.scope.is_some()
+    }
+
+    pub(super) fn capture_cherry_pick_abort(
+        repository: &Path,
+        paths: BTreeSet<Vec<u8>>,
+    ) -> Result<Arc<Self>, UndoError> {
+        if cherry_pick_config(repository)? != CherryPickConfig::Plain {
+            return Self::capture(repository, &[]);
+        }
+        let selected = paths
+            .into_iter()
+            .map(String::from_utf8)
+            .collect::<Result<_, _>>()
+            .map_err(|_| UndoError::GitFailed)?;
+        Self::capture_selected(repository, selected)
     }
 
     /// Fetch has only changed refs/metadata. Add exactly one worktree capture
@@ -2468,10 +2903,8 @@ mod tests {
         tauri::async_runtime::block_on(crate::git::run_resolve_write(
             id.clone(),
             locks.clone(),
-            Some(vec!["a".to_owned()]),
-            |p, id, snapshots| {
-                super::super::resolve::content(p, id, "a", "resolved\n", snapshots).map(|_| None)
-            },
+            vec!["a".to_owned()],
+            |p, id, snapshots| super::super::resolve::content(p, id, "a", "resolved\n", snapshots),
         ))
         .unwrap();
         // Changes outside the declared write set are preserved, even after capture.
@@ -3570,6 +4003,237 @@ mod tests {
             cycle(p, &stacks, &before, &after);
         }
     }
+    #[cfg(not(windows))]
+    #[test]
+    fn cherry_pick_checkpoint_limits_ordinary_edits_and_additions_to_their_paths() {
+        let dir = repo();
+        let p = dir.path();
+        git(p, &["config", "core.ignorecase", "false"]);
+        fs::write(p.join("unrelated"), "base unrelated\n").unwrap();
+        git(p, &["add", "unrelated"]);
+        git(p, &["commit", "-qm", "unrelated"]);
+        git(p, &["switch", "-qc", "topic"]);
+        fs::write(p.join("a"), "picked\n").unwrap();
+        fs::write(p.join("new"), "added by topic\n").unwrap();
+        git(p, &["add", "a", "new"]);
+        git(p, &["commit", "-qm", "topic"]);
+        let picked = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(p, &["switch", "-q", "main"]);
+        let initial_head = text(p, &["rev-parse", "HEAD"]);
+        let before =
+            Checkpoint::capture_cherry_pick(p, std::slice::from_ref(&picked), None).unwrap();
+        assert_eq!(
+            before.scope.as_ref().unwrap(),
+            &BTreeSet::from(["a".into(), "new".into()])
+        );
+        assert_eq!(before.files.len(), 1);
+        let undo = UndoStacks::default();
+        super::super::with_prepared_checkpoint("repo", p, &undo, "undo.cherryPick", before, || {
+            super::super::no_commit_pick::start(p, vec![picked], None).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        fs::write(p.join("unrelated"), "work added after the pick\n").unwrap();
+        undo.undo("repo", p).unwrap();
+        assert!(!p.join("new").exists());
+        assert_eq!(fs::read_to_string(p.join("a")).unwrap(), "base\n");
+        assert_eq!(
+            fs::read_to_string(p.join("unrelated")).unwrap(),
+            "work added after the pick\n"
+        );
+        undo.redo("repo", p).unwrap();
+        assert_eq!(text(p, &["show", ":a"]).trim(), "picked");
+        assert_eq!(text(p, &["show", ":new"]).trim(), "added by topic");
+        assert_eq!(text(p, &["rev-parse", "HEAD"]), initial_head);
+    }
+
+    #[test]
+    fn cherry_pick_checkpoint_covers_index_side_renames_and_directory_file_aliases() {
+        for directory_collision in [false, true] {
+            let dir = repo();
+            let p = dir.path();
+            git(p, &["config", "core.ignorecase", "false"]);
+            git(p, &["switch", "-qc", "topic"]);
+            let incoming = if directory_collision { "conflict" } else { "a" };
+            fs::write(p.join(incoming), "incoming change\n").unwrap();
+            git(p, &["add", incoming]);
+            git(p, &["commit", "-qm", "topic"]);
+            let picked = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+            git(p, &["switch", "-q", "main"]);
+            if directory_collision {
+                fs::create_dir(p.join("conflict")).unwrap();
+                fs::write(p.join("conflict").join("ours"), "existing descendant\n").unwrap();
+                git(p, &["add", "conflict/ours"]);
+            } else {
+                git(p, &["mv", "a", "different-path"]);
+            }
+            let before =
+                Checkpoint::capture_cherry_pick(p, std::slice::from_ref(&picked), None).unwrap();
+            assert!(before.scope.is_none());
+            let applied = super::super::no_commit_pick::start(p, vec![picked], None).unwrap();
+            assert_eq!(applied.is_some(), directory_collision);
+            let after = Checkpoint::after(p, &before).unwrap();
+            if directory_collision {
+                assert!(after.files.keys().any(|path| path.starts_with("conflict~")));
+            } else {
+                assert_eq!(
+                    text(p, &["show", ":different-path"]).trim(),
+                    "incoming change"
+                );
+            }
+            let undo = UndoStacks::default();
+            undo.remember_checkpoint("repo", before.clone(), after.clone(), "undo.cherryPick");
+            cycle(p, &undo, &before, &after);
+        }
+    }
+
+    #[test]
+    fn cherry_pick_checkpoint_detects_gitlink_collisions_even_when_normal_diffs_hide_them() {
+        let dir = repo();
+        let p = dir.path();
+        git(p, &["config", "core.ignorecase", "false"]);
+        git(p, &["config", "diff.ignoreSubmodules", "all"]);
+        let baseline = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(p, &["switch", "-qc", "topic"]);
+        fs::create_dir(p.join("nested")).unwrap();
+        fs::write(p.join("nested/new"), "incoming\n").unwrap();
+        git(p, &["add", "nested/new"]);
+        git(p, &["commit", "-qm", "topic"]);
+        let picked = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(p, &["switch", "-q", "main"]);
+        let gitlink = format!("160000,{baseline},nested");
+        git(p, &["update-index", "--add", "--cacheinfo", &gitlink]);
+
+        let before =
+            Checkpoint::capture_cherry_pick(p, std::slice::from_ref(&picked), None).unwrap();
+        assert!(before.scope.is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn cherry_pick_preview_scopes_committed_renames_and_deletions_but_not_conflict_aliases() {
+        for scenario in ["rename", "delete", "directory"] {
+            let dir = repo();
+            let p = dir.path();
+            git(p, &["config", "core.ignorecase", "false"]);
+            let base = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+            git(p, &["switch", "-qc", "topic"]);
+            fs::write(p.join("a"), "incoming edit\n").unwrap();
+            git(p, &["add", "a"]);
+            git(p, &["commit", "-qm", "incoming"]);
+            let picked = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+            git(p, &["switch", "-q", "main"]);
+            match scenario {
+                "rename" => git(p, &["mv", "a", "renamed"]),
+                "delete" => git(p, &["rm", "-q", "a"]),
+                "directory" => {
+                    fs::remove_file(p.join("a")).unwrap();
+                    fs::create_dir(p.join("a")).unwrap();
+                    fs::write(p.join("a/child"), "kept by target\n").unwrap();
+                    git(p, &["add", "-A"]);
+                }
+                _ => unreachable!(),
+            }
+            git(p, &["commit", "-qm", "target"]);
+            let head = text(p, &["rev-parse", "HEAD"]);
+            let git_help = command(p).args(["merge-tree", "-h"]).output().unwrap();
+            let supports_base = [git_help.stdout.as_slice(), git_help.stderr.as_slice()]
+                .iter()
+                .any(|lines| {
+                    lines
+                        .windows(b"merge-base".len())
+                        .any(|name| name == b"merge-base")
+                });
+            let objects = text(p, &["count-objects", "-v"]);
+            let preview = cherry_pick_merge_preview(p, &base, &picked);
+            assert_eq!(text(p, &["count-objects", "-v"]), objects);
+
+            let before =
+                Checkpoint::prepare_cherry_pick(p, std::slice::from_ref(&picked), None, true)
+                    .unwrap()
+                    .unwrap();
+            if supports_base && scenario == "rename" {
+                assert_eq!(preview.unwrap(), BTreeSet::from(["renamed".to_owned()]));
+                assert_eq!(
+                    before.scope.as_ref().unwrap(),
+                    &BTreeSet::from(["a".into(), "renamed".into()])
+                );
+            } else if supports_base && scenario == "delete" {
+                assert_eq!(preview.unwrap(), BTreeSet::from(["a".to_owned()]));
+                assert_eq!(
+                    before.scope.as_ref().unwrap(),
+                    &BTreeSet::from(["a".into()])
+                );
+            } else {
+                assert!(preview.is_none());
+                assert!(before.scope.is_none());
+            }
+
+            let applied = super::super::no_commit_pick::start(p, vec![picked], None).unwrap();
+            assert_eq!(
+                applied.as_ref().map(|conflict| conflict.count),
+                match scenario {
+                    "rename" => None,
+                    "delete" | "directory" => Some(1),
+                    _ => unreachable!(),
+                }
+            );
+            let after = Checkpoint::after(p, &before).unwrap();
+            match scenario {
+                "rename" => assert_eq!(text(p, &["show", ":renamed"]).trim(), "incoming edit"),
+                "delete" => assert!(after.files.contains_key("a")),
+                "directory" => assert!(after.files.keys().any(|path| path.starts_with("a~"))),
+                _ => unreachable!(),
+            }
+            assert_eq!(text(p, &["rev-parse", "HEAD"]), head);
+            let undo = UndoStacks::default();
+            undo.remember_checkpoint("repo", before.clone(), after.clone(), "undo.cherryPick");
+            cycle(p, &undo, &before, &after);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn cherry_pick_conflict_needs_full_capture_only_when_the_configured_filter_applies() {
+        let dir = repo();
+        let p = dir.path();
+        git(p, &["config", "core.ignorecase", "false"]);
+        git(p, &["config", "filter.fixture.clean", "false"]);
+        git(p, &["switch", "-qc", "topic"]);
+        fs::write(p.join("a"), "incoming edit\n").unwrap();
+        git(p, &["add", "a"]);
+        git(p, &["commit", "-qm", "edit"]);
+        let picked = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(p, &["switch", "-q", "main"]);
+        fs::write(p.join("a"), "divergent edit\n").unwrap();
+        git(p, &["add", "a"]);
+        git(p, &["commit", "-qm", "divergent"]);
+        let understands_source = command(p)
+            .args(["check-attr", "--all", "--source=HEAD", "--", "a"])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        let before =
+            Checkpoint::capture_cherry_pick(p, std::slice::from_ref(&picked), None).unwrap();
+        if understands_source {
+            assert_eq!(
+                before.scope.as_ref().unwrap(),
+                &BTreeSet::from(["a".into()])
+            );
+        } else {
+            assert!(before.scope.is_none());
+        }
+        let conflict = super::super::no_commit_pick::start(p, vec![picked.clone()], None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(conflict.count, 1);
+        super::super::no_commit_pick::abort(p).unwrap();
+        fs::write(p.join(".gitattributes"), "a filter=fixture\n").unwrap();
+        let active = Checkpoint::capture_cherry_pick(p, &[picked], None).unwrap();
+        assert!(active.scope.is_none());
+    }
+
     #[test]
     fn stash_push_pop_drop_and_rename_restore_the_entire_stack() {
         for args in [
