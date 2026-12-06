@@ -249,6 +249,10 @@
   outline: none;
 }
 
+.surface :global(.cm-content[contenteditable='false'] ~ .cm-cursorLayer) {
+  display: none;
+}
+
 /* A flex child with an automatic minimum grows beyond a short document. */
 .horizontalPane {
   display: flex;

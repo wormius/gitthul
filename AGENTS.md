@@ -227,6 +227,8 @@ los editores de Resolver. En solo lectura, clipboard.sourceText puede conservar
 la fuente sin relleno de alineación; el resultado editable copia siempre el
 documento actual. Seleccionar, copiar o abrir el menú no modifica decisiones del
 conflicto ni activa los espacios de edición reservados al clic izquierdo.
+El diff oculta el cursor de escritura. Al pulsar texto en la otra columna,
+conserva la posición visible al cambiar el foco, antes de resolver la selección.
 
 Resolver alinea las líneas por contenido y conserva sus terminadores originales.
 La clave equipara CRLF/LF y conserva la presencia del salto final para no alinear

@@ -1,6 +1,14 @@
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
 
 import { GitErrorPanel } from '@app/GitErrorPanel';
 import { usePorts } from '@app/PortsContext';
@@ -862,6 +870,36 @@ interface DiffBlockViewProps {
   actions: WorkingActions;
 }
 
+/** Cambia el foco antes de que CodeMirror calcule la selección del clic. */
+function focusDiffColumn(event: MouseEvent<HTMLDivElement>) {
+  const { target } = event;
+  if (event.button !== 0 || !(target instanceof Element) || !target.closest('.cm-line')) return;
+
+  const content = target.closest<HTMLElement>('[contenteditable]');
+  if (
+    !content?.matches('.cm-content[contenteditable="false"]') ||
+    content === content.ownerDocument.activeElement
+  ) {
+    return;
+  }
+
+  // Si el navegador desplaza el contenido al enfocar la selección previa,
+  // recuperar la posición antes de resolver las coordenadas del clic.
+  const scrollPositions = [
+    content.closest<HTMLElement>('.cm-scroller'),
+    content.closest<HTMLElement>(`.${styles.horizontalPane}`),
+    content.closest<HTMLElement>(`.${styles.diffScroll}`),
+  ].flatMap((element) =>
+    element ? [{ element, top: element.scrollTop, left: element.scrollLeft }] : [],
+  );
+
+  content.focus({ preventScroll: true });
+  for (const { element, top, left } of scrollPositions) {
+    if (element.scrollTop !== top) element.scrollTop = top;
+    if (element.scrollLeft !== left) element.scrollLeft = left;
+  }
+}
+
 /**
  * Un hunk con su cabecera, o el contexto entre dos hunks.
  *
@@ -1197,7 +1235,7 @@ function DiffBlockView({
 
   const body =
     left !== null && right !== null ? (
-      <div className={styles.sides}>
+      <div className={styles.sides} onMouseDownCapture={focusDiffColumn}>
         {surface(
           left,
           t('working.diff.old', { path, from }),
