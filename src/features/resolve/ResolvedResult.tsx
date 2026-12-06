@@ -135,14 +135,10 @@ export function ResolvedResult({
                   : block.tone === 'theirs'
                     ? ('theirs' as const)
                     : ('neutral' as const),
-              label: block.label,
             };
           })}
           onSeek={(position) => {
             if (scroller.current) scroller.current.scrollTop = position;
-          }}
-          onSelect={(marker) => {
-            if (scroller.current) scroller.current.scrollTop = marker.from;
           }}
         />
       </div>

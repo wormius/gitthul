@@ -52,10 +52,6 @@
   color: var(--text-secondary);
 }
 
-.caption[data-empty] {
-  color: var(--text-muted);
-}
-
 /*
  * El anfitrión de la barra: posicionado, que es lo único que `MarkerScrollbar`
  * pide de quien la aloja.

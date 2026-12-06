@@ -657,6 +657,61 @@ describe.each([3, 200])('WIP con %s hunks', (count) => {
   );
 });
 
+it('ajusta el control de scroll cuando su contenido cambia de alto sin desplazarlo', async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        observers.set(element, this.callback);
+      }
+      unobserve(element: Element) {
+        observers.delete(element);
+      }
+      disconnect() {}
+    },
+  );
+  try {
+    const git = createMockGitPort({ latency: NO_LATENCY });
+    const path = 'src/design/roles.css';
+    useWorkingStore
+      .getState()
+      .setDiffOptions({ columns: 'unified', scope: 'hunks', content: 'diff' });
+    const { container } = render(
+      <PortsContext value={{ ...selectPorts(), git }}>
+        <I18nProvider initialLocale="es-MX">
+          <DiffViewer
+            repoId="gitthul"
+            diff={{ path, source: { kind: 'worktree' }, returnTo: null }}
+            actions={{} as WorkingActions}
+            status={null}
+            onClose={() => {}}
+          />
+        </I18nProvider>
+      </PortsContext>,
+    );
+    await screen.findByRole('textbox');
+    const scroller = container.querySelector(`.${styles.diffScroll}`)!;
+    const content = scroller.firstElementChild!;
+    let scrollHeight = 1000;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => scrollHeight },
+      clientHeight: { value: 250 },
+    });
+    const resize = observers.get(content)!;
+
+    act(() => resize([], {} as ResizeObserver));
+    expect(screen.getByRole('scrollbar')).toHaveStyle({ height: '25%' });
+
+    scrollHeight = 2000;
+    act(() => resize([], {} as ResizeObserver));
+    expect(screen.getByRole('scrollbar')).toHaveStyle({ height: '12.5%' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([false, true])(
   'conserva el editor durante un refresco de status (contenido cambiado: %s)',
   async (changed) => {

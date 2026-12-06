@@ -149,17 +149,6 @@ function markerToneOfRows(rows: readonly DiffRow[]): MarkerTone {
   return 'neutral';
 }
 
-function markerToneLabel(tone: MarkerTone, t: ReturnType<typeof useI18n>['t']): string {
-  if (tone === 'added') return t('working.diff.marker.added');
-  if (tone === 'removed') return t('working.diff.marker.removed');
-  if (tone === 'mixed') return t('working.diff.marker.mixed');
-  return t('working.diff.marker.neutral');
-}
-
-function diffMarkerTone(_block: DiffBlock, rows: readonly DiffRow[]): MarkerTone {
-  return markerToneOfRows(rows);
-}
-
 /** Qué líneas de la nueva versión hay marcadas dentro de un bloque. */
 interface LineSelection {
   block: string;
@@ -375,7 +364,6 @@ export function DiffViewer({ repoId, diff, actions, status, onClose }: DiffViewe
                 ? null
                 : stageDirectionOf(source)
             }
-            tone={diffMarkerTone}
             selection={selection}
             onSelection={setSelection}
             viewport={viewport}
@@ -489,7 +477,6 @@ interface DiffBodyProps {
   source: DiffSource;
   encoding: string;
   direction: StageDirection | null;
-  tone: (block: DiffBlock, rows: readonly DiffRow[]) => MarkerTone;
   selection: LineSelection | null;
   onSelection: (selection: LineSelection | null) => void;
   viewport: { from: number; to: number } | null;
@@ -506,7 +493,6 @@ function DiffBody({
   source,
   encoding,
   direction,
-  tone,
   selection,
   onSelection,
   viewport,
@@ -611,22 +597,7 @@ function DiffBody({
     return { from: from + 1, to: to + 1 };
   }, [blocks, consolidated, options.columns]);
 
-  const markers = useMemo(
-    () =>
-      hunkMarkers(
-        blocks,
-        tone,
-        (block, rows) =>
-          t('working.diff.marker', {
-            number: block.number,
-            from: block.hunk?.newStart ?? 0,
-            to: (block.hunk?.newStart ?? 0) + (block.hunk?.newLines ?? 0),
-            change: markerToneLabel(markerToneOfRows(rows), t),
-          }),
-        !whole,
-      ),
-    [blocks, t, tone, whole],
-  );
+  const markers = useMemo(() => hunkMarkers(blocks, markerToneOfRows, !whole), [blocks, whole]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -725,6 +696,23 @@ function DiffBody({
       to: (element.scrollTop + element.clientHeight) * rows,
     });
   }, [markers.total, onViewport, scrollRef]);
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || options.content !== 'diff' || blocks.length === 0) return;
+
+    onScroll();
+    if (typeof ResizeObserver === 'undefined') return;
+
+    // CodeMirror puede ajustar el alto del documento después de montarse.
+    // La pista necesita la medida actual incluso antes del primer scroll.
+    const observer = new ResizeObserver(() => {
+      if (scrollRef.current === element) onScroll();
+    });
+    observer.observe(element);
+    for (const child of element.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [blocks, onScroll, options.content, scrollRef, splitOwnsScroll]);
 
   const attachPrimaryScroller = useCallback(
     (element: HTMLDivElement | null) => {
@@ -846,9 +834,6 @@ function DiffBody({
         total={markers.total}
         {...(viewport === null ? {} : { viewport })}
         onSeek={onSeek}
-        onSelect={(marker) => {
-          onSeek(marker.from);
-        }}
       />
     </div>
   );

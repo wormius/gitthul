@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from 'react';
+import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
 
 import { markerBand, seekPosition, viewportBand, type ScrollMarker } from './markerScrollbarUtils';
 import styles from './MarkerScrollbar.module.css';
@@ -18,9 +18,7 @@ interface MarkerScrollbarProps {
   total?: number;
   /** La parte que se está viendo, en la misma unidad. */
   viewport?: { from: number; to: number };
-  /** Pulsar una marca. Sin esto las marcas son solo señales, no controles. */
-  onSelect?: (marker: ScrollMarker) => void;
-  /** Pulsar la pista, con la posición ya traducida a la unidad de `total`. */
+  /** Desplazar la ventana, con la nueva posición en la unidad de `total`. */
   onSeek?: (position: number) => void;
   className?: string;
 }
@@ -45,39 +43,62 @@ export function MarkerScrollbar({
   label,
   total = 1,
   viewport,
-  onSelect,
   onSeek,
   className,
 }: MarkerScrollbarProps) {
   const visible = viewport ? viewportBand(viewport.from, viewport.to, total) : null;
-  const dragOffset = useRef<number | null>(null);
+  const windowSize = viewport ? Math.abs(viewport.to - viewport.from) : 0;
+  const maximum = Math.max(total - windowSize, 0);
+  const current = viewport
+    ? Math.min(Math.max(Math.min(viewport.from, viewport.to), 0), maximum)
+    : 0;
+  const draggable = onSeek !== undefined && maximum > 0;
+  const dragOrigin = useRef<{ pointerId: number; y: number; position: number } | null>(null);
+
+  const seekTo = (position: number) => {
+    onSeek?.(Math.min(Math.max(position, 0), maximum));
+  };
 
   const seek = (event: PointerEvent<HTMLDivElement>) => {
-    if (!onSeek) return;
+    if (!onSeek || event.button !== 0 || event.isPrimary === false || dragOrigin.current) return;
 
     const rail = event.currentTarget.getBoundingClientRect();
-
-    onSeek(
-      seekPosition(
-        event.clientY - rail.top,
-        rail.height,
-        total,
-        viewport ? viewport.to - viewport.from : 0,
-      ),
-    );
+    onSeek(seekPosition(event.clientY - rail.top, rail.height, total, windowSize));
   };
 
   const drag = (event: PointerEvent<HTMLDivElement>) => {
-    if (!onSeek || dragOffset.current === null || !viewport) return;
+    const origin = dragOrigin.current;
+    if (!visible || !origin || origin.pointerId !== event.pointerId) return;
 
     const rail = event.currentTarget.parentElement?.getBoundingClientRect();
-    if (!rail || rail.height <= 0) return;
+    const travel = (rail?.height ?? 0) * (1 - visible.height / 100);
+    if (travel <= 0) return;
+    seekTo(origin.position + ((event.clientY - origin.y) / travel) * maximum);
+  };
 
-    const windowSize = viewport.to - viewport.from;
-    const top = event.clientY - rail.top - dragOffset.current;
-    const position = (Math.min(Math.max(top, 0), rail.height) / rail.height) * total;
+  const stopDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (dragOrigin.current?.pointerId !== event.pointerId) return;
+    dragOrigin.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
 
-    onSeek(Math.min(position, Math.max(total - windowSize, 0)));
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!draggable || event.altKey || event.ctrlKey || event.metaKey) return;
+    const page = windowSize || total;
+    const step = page / 10;
+    let position: number;
+    if (event.key === 'ArrowUp') position = current - step;
+    else if (event.key === 'ArrowDown') position = current + step;
+    else if (event.key === 'PageUp') position = current - page;
+    else if (event.key === 'PageDown') position = current + page;
+    else if (event.key === 'Home') position = 0;
+    else if (event.key === 'End') position = maximum;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    seekTo(position);
   };
 
   return (
@@ -95,22 +116,29 @@ export function MarkerScrollbar({
           aria-label={label}
           aria-orientation="vertical"
           aria-valuemin={0}
-          aria-valuemax={Math.max(total - (viewport?.to ?? 0) + (viewport?.from ?? 0), 0)}
-          aria-valuenow={viewport?.from ?? 0}
+          aria-valuemax={maximum}
+          aria-valuenow={current}
+          aria-disabled={!draggable || undefined}
+          tabIndex={draggable ? 0 : undefined}
           style={{ top: `${String(visible.top)}%`, height: `${String(visible.height)}%` }}
+          onKeyDown={onKeyDown}
           onPointerDown={(event) => {
+            if (!draggable || event.button !== 0 || event.isPrimary === false || dragOrigin.current)
+              return;
+            event.preventDefault();
             event.stopPropagation();
-            dragOffset.current = event.clientY - event.currentTarget.getBoundingClientRect().top;
+            event.currentTarget.focus({ preventScroll: true });
+            dragOrigin.current = {
+              pointerId: event.pointerId,
+              y: event.clientY,
+              position: current,
+            };
             event.currentTarget.setPointerCapture?.(event.pointerId);
           }}
           onPointerMove={drag}
-          onPointerUp={(event) => {
-            dragOffset.current = null;
-            event.currentTarget.releasePointerCapture?.(event.pointerId);
-          }}
-          onPointerCancel={() => {
-            dragOffset.current = null;
-          }}
+          onPointerUp={stopDrag}
+          onPointerCancel={stopDrag}
+          onLostPointerCapture={stopDrag}
         />
       )}
 
@@ -118,31 +146,13 @@ export function MarkerScrollbar({
         const band = markerBand(marker, total);
         const style = { top: `${String(band.top)}%`, height: `${String(band.height)}%` };
 
-        return onSelect ? (
-          <button
-            key={marker.id}
-            type="button"
-            className={styles.marker}
-            data-tone={marker.tone}
-            style={style}
-            aria-label={marker.label ?? label}
-            title={marker.label}
-            onPointerDown={(event) => {
-              // La pista lleva su propio salto; sin esto, pulsar una marca
-              // dispararía además el `onSeek` del fondo.
-              event.stopPropagation();
-            }}
-            onClick={() => {
-              onSelect(marker);
-            }}
-          />
-        ) : (
+        return (
           <span
             key={marker.id}
             className={styles.marker}
             data-tone={marker.tone}
             style={style}
-            title={marker.label}
+            aria-hidden="true"
           />
         );
       })}

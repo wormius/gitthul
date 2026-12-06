@@ -66,6 +66,10 @@ En Seguimiento y Stage, el botón de plegado se alinea antes de la papelera y el
 filtro. StagingPanel reserva su espacio; WorkingView conserva el botón fuera del
 contenido inert y mantiene su nodo al plegar para conservar el foco del teclado.
 
+Las marcas de MarkerScrollbar son visuales. El control de desplazamiento
+recibe el arrastre aunque se superponga a una marca y la pista centra la vista
+en el punto pulsado.
+
 Cerrar una terminal activa prioriza la pestaña del repositorio de su panel
 activo; sin coincidencia usa el historial de foco de repositorios de la sesión.
 closeTab, closeSurface y closeTabs comparten la regla; cerrar terminales de fondo

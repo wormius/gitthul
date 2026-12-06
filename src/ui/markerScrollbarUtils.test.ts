@@ -45,6 +45,17 @@ describe('viewportBand', () => {
   it('describe la ventana visible como una banda más', () => {
     expect(viewportBand(200, 400, 1000)).toEqual({ top: 20, height: 20 });
   });
+
+  it('con una banda mínima conserva la proporción del recorrido', () => {
+    expect(viewportBand(49_999.5, 50_000.5, 100_000)).toEqual({
+      top: 49.825,
+      height: MINIMUM_BAND,
+    });
+    expect(viewportBand(99_999, 100_000, 100_000)).toEqual({
+      top: 99.65,
+      height: MINIMUM_BAND,
+    });
+  });
 });
 
 describe('seekPosition', () => {

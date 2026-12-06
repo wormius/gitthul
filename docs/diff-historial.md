@@ -11,6 +11,10 @@ Al plegarlo queda una tira con la flecha **Desplegar el panel de detalles** para
 recuperarlo. El doble clic o Enter sobre su separador también alternan el plegado.
 El panel conserva su contenido y recupera el reparto anterior al desplegarlo.
 
+Las marcas de la barra vertical indican dónde hay cambios. Arrastra el control
+de desplazamiento incluso cuando se superpone a una marca. Pulsa en el resto de
+la pista para centrar la vista en ese punto.
+
 ## Copiar texto y SHA
 
 En los diffs de commits, WIP y stashes, selecciona texto y abre el menú contextual

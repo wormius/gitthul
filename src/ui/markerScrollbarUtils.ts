@@ -23,8 +23,6 @@ export interface ScrollMarker {
   /** Dónde acaba. Si falta, la marca es un punto. */
   to?: number;
   tone: MarkerTone;
-  /** Nombre accesible, ya traducido. Hace falta si la marca se puede pulsar. */
-  label?: string;
 }
 
 /** Posición y alto de una marca, en porcentaje de la pista. */
@@ -76,9 +74,15 @@ export function markerBand(marker: ScrollMarker, total: number): MarkerBand {
   return { top: round(Math.min(top, 100 - height)), height: round(height) };
 }
 
-/** La ventana visible, en porcentaje de la pista. Nunca deja de verse. */
+/** Reparte el desplazamiento entre los extremos del recorrido visible. */
 export function viewportBand(from: number, to: number, total: number): MarkerBand {
-  return markerBand({ id: 'viewport', from, to, tone: 'neutral' }, total);
+  if (!(total > 0)) return { top: 0, height: MINIMUM_BAND };
+
+  const windowSize = clamp(Math.abs(to - from), 0, total);
+  const height = round(Math.max((windowSize / total) * 100, MINIMUM_BAND));
+  const maximum = total - windowSize;
+  const start = clamp(Math.min(from, to), 0, maximum);
+  return { top: maximum === 0 ? 0 : round((start / maximum) * (100 - height)), height };
 }
 
 /**

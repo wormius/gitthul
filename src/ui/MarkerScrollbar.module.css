@@ -18,6 +18,7 @@
 .scrollbar[data-seekable] {
   pointer-events: auto;
   cursor: pointer;
+  touch-action: none;
 }
 
 /*
@@ -27,15 +28,24 @@
 .viewport {
   position: absolute;
   inset-inline: 0;
-  background-color: var(--surface-hover);
+  z-index: 1;
+  background-color: color-mix(in srgb, var(--surface-hover) 55%, transparent);
   outline: var(--border-width) solid var(--border-strong);
-  pointer-events: auto;
-  cursor: grab;
-  touch-action: none;
+  outline-offset: calc(-1 * var(--border-width));
+  pointer-events: none;
 }
 
-.viewport:active {
+.scrollbar[data-seekable] .viewport:not([aria-disabled='true']) {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.scrollbar[data-seekable] .viewport:active {
   cursor: grabbing;
+}
+
+.viewport:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
 }
 
 /*
@@ -45,11 +55,9 @@
 .marker {
   position: absolute;
   inset-inline: var(--space-1);
-  padding: 0;
   background-color: var(--text-muted);
-  border: none;
   border-radius: var(--radius-sm);
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .marker[data-tone='added'] {
@@ -74,17 +82,6 @@
 
 .marker[data-tone='conflict'] {
   background-color: var(--text-warning);
-}
-
-/* Hover y foco solo con `outline`: ni el ancho ni la posición se tocan, o la
-   marca saltaría justo cuando el puntero va a alcanzarla. */
-.marker:hover {
-  outline: var(--border-width) solid var(--text-primary);
-}
-
-.marker:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
 }
 
 .marker[data-tone='ours'] {
