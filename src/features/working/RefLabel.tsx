@@ -1,7 +1,7 @@
 import { useI18n } from '@i18n/useI18n';
 import { useDragSource, useDropTarget, type DropVerdict } from '@ui/dragLayerUtils';
 
-import { isDragRef, type DragRef } from './integration';
+import { integrationOffer, isDragRef, type DragRef } from './integration';
 import { RefIcon } from './RefIcon';
 import type { RefLabelItem } from './refs';
 import styles from './RefLabel.module.css';
@@ -139,9 +139,7 @@ function DraggableLabel({
   const dropProps = useDropTarget({
     accepts: (payload): DropVerdict | null => {
       if (!isDragRef(payload)) return null;
-      if (payload.kind === drag.kind && payload.name === drag.name) return null;
-
-      return 'valid';
+      return integrationOffer(payload, drag) === null ? null : 'valid';
     },
     onDrop: (payload) => {
       if (isDragRef(payload)) onDrop?.(payload);

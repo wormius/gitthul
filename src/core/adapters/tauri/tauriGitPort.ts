@@ -310,7 +310,10 @@ export function createTauriGitPort(
         {
           id,
           source,
-          options: { noFastForward: options?.noFastForward ?? false },
+          options: {
+            noFastForward: options?.noFastForward ?? false,
+            ...(options?.checkoutTarget ? { checkoutTarget: true } : {}),
+          },
           precondition,
         },
         queryOptions,

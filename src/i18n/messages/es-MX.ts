@@ -1099,6 +1099,7 @@ export const esMX = {
   'working.actionPreview.commits': 'Se integrarán {count} commits',
   'working.actionPreview.conflicts': '{count} conflictos previstos',
   'working.actionPreview.merge': 'Hacer merge de {source} en {target}',
+  'working.actionPreview.switchAndMerge': 'Cambiar a {target} y hacer merge',
   'working.actionPreview.rebase': 'Hacer rebase de {target} sobre {source}',
   'working.actionPreview.compare': 'Comparar',
   'working.actionPreview.cancel': 'Cancelar',

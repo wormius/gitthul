@@ -211,6 +211,27 @@ describe('RefLabelCluster', () => {
     );
   });
 
+  it('recibe una rama distinta en un destino local desplegado que no es HEAD', () => {
+    const onReferenceDrop = vi.fn();
+    renderCluster(onReferenceDrop);
+
+    const source = screen.getByTitle('Rama activa main');
+    fireEvent.dragStart(source);
+    fireEvent.dragEnter(
+      screen.getByRole('button', { name: 'Ver las otras 4 referencias de este commit' }),
+    );
+
+    const target = screen.getByTitle('Rama dev, la local y la remota en el mismo commit');
+    fireEvent.dragOver(target);
+    expect(target).toHaveAttribute('data-drop', 'valid');
+    fireEvent.drop(target);
+
+    expect(onReferenceDrop).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
+      { kind: 'branch', name: 'dev', ref: 'refs/heads/dev' },
+    );
+  });
+
   it('entrar arrastrando en `+N` abre las ocultas y conserva la identidad remota', () => {
     const onReferenceDrop = vi.fn();
 

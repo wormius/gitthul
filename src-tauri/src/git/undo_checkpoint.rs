@@ -1068,7 +1068,6 @@ impl Checkpoint {
         pending.recovery.label = Some(label.to_owned());
         pending.recovery_persist()
     }
-    #[cfg(test)]
     pub(super) fn recovery_complete_preview(&self) -> Result<(), UndoError> {
         let _guard = recovery_store::lock();
         let mut completed = self.clone();

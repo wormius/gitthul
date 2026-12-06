@@ -517,6 +517,26 @@ describe('tauriGitPort', () => {
     });
   });
 
+  it('envía el checkout del destino junto con el merge y las refs completas', async () => {
+    const call = vi.fn().mockResolvedValue({ id: '/repos/uno' });
+    const port = createTauriGitPort(call);
+    const precondition = {
+      sourceRef: 'refs/remotes/origin/feature',
+      targetRef: 'refs/heads/destino',
+      sourceOid: 'a'.repeat(40),
+      targetOid: 'b'.repeat(40),
+    };
+
+    await port.merge('/repos/uno', precondition.sourceRef, { checkoutTarget: true, precondition });
+
+    expect(call).toHaveBeenCalledExactlyOnceWith('git_merge', {
+      id: '/repos/uno',
+      source: precondition.sourceRef,
+      options: { noFastForward: false, checkoutTarget: true },
+      precondition,
+    });
+  });
+
   it('inicia cherry-pick y revert con la punta exacta que confirmó el diálogo', async () => {
     const repository = { id: '/repos/uno', path: '/repos/uno' } as Repository;
     const call = vi.fn(() => Promise.resolve(repository));

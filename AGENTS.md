@@ -125,6 +125,11 @@ banner o estado de interfaz sin comprobar el resultado Git cuando corresponda.
 Preservar la serialización por repositorio, la revalidación previa a escrituras y
 las protecciones frente a cambios concurrentes, worktrees y pérdida de datos.
 
+Al soltar una rama sobre otra rama local desde el grafo o las referencias, la
+vista previa fija ambas puntas. Si el destino no está activo, la confirmación
+del merge cambia a ese destino bajo el mismo bloqueo y checkpoint. Mantener el
+auto-stash del checkout habitual y detener la fusión si falla ese cambio.
+
 No sustituir errores significativos por éxito ni confundir cancelación con fallo.
 La lectura de referencias conserva el upstream configurado aunque su referencia
 se haya eliminado: Branch.upstreamMissing indica esa ausencia y los conteos

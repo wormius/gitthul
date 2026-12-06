@@ -41,7 +41,7 @@ import {
   resolveGraphMetrics,
   resolveGraphPalette,
 } from './graphPaint';
-import { integrationOffer, type DragRef } from './integration';
+import { canDropReference, type DragRef } from './integration';
 import { refLabelsAt, type RefLabelItem } from './refs';
 import { commitRowHeight } from './rowHeight';
 import { useCommitPages } from './useCommitPages';
@@ -233,7 +233,7 @@ export function CommitTable({
     (source: DragRef, target: DragRef) => {
       const headBranch = refs.head.branch;
 
-      if (headBranch === null || integrationOffer(source, target) === null) return;
+      if (!canDropReference(source, target, headBranch)) return;
 
       openActionPreview({ kind: 'merge', source, target, headBranch });
     },

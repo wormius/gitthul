@@ -1060,6 +1060,7 @@ export const en: Messages = {
   'working.actionPreview.commits': '{count} commits will be brought in',
   'working.actionPreview.conflicts': '{count} expected conflicts',
   'working.actionPreview.merge': 'Merge {source} into {target}',
+  'working.actionPreview.switchAndMerge': 'Switch to {target} and merge',
   'working.actionPreview.rebase': 'Rebase {target} onto {source}',
   'working.actionPreview.compare': 'Compare',
   'working.actionPreview.cancel': 'Cancel',

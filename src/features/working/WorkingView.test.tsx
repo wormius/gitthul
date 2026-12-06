@@ -1784,6 +1784,102 @@ describe('WorkingView', () => {
     expect(await screen.findByRole('dialog', { name: 'Comparar' })).toBeInTheDocument();
   });
 
+  it('fusiona dos ramas inactivas del grafo cambiando al destino después de confirmar', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const repoId = 'gitthul';
+    const refs = await ports.git.readRefs(repoId);
+    const source = refs.branches.find((branch) => branch.id === 'refs/heads/main')!;
+    const target = refs.branches.find((branch) => branch.id === 'refs/heads/dev')!;
+    const startingPoint = (await ports.git.readCommits(repoId, { limit: 15 })).commits.find(
+      ({ sha }) => sha !== source.tip && sha !== target.tip,
+    );
+    if (!startingPoint) throw new Error('Falta un tercer punto de partida en el fixture');
+    await ports.git.createStash(repoId, 'WIP del fixture', { includeUntracked: true });
+    await ports.git.createBranch(repoId, 'punto-de-partida', {
+      kind: 'commit',
+      sha: startingPoint.sha,
+    });
+    await ports.git.checkout(
+      repoId,
+      { kind: 'branch', name: 'punto-de-partida' },
+      { autoStash: true },
+    );
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    const merge = vi.spyOn(ports.git, 'merge');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    const grid = await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    const drag = () => {
+      const from = within(grid).getByTitle(/^Rama (?:local )?main(?:,|$)/);
+      const to = within(grid).getByTitle(/^Rama (?:local )?dev(?:,|$)/);
+      fireEvent.dragStart(from);
+      fireEvent.dragOver(to);
+      fireEvent.drop(to);
+    };
+    drag();
+    const preview = await screen.findByRole('dialog', { name: 'Merge de main en dev' });
+    await user.click(within(preview).getByRole('button', { name: 'Cancelar' }));
+    expect(merge).not.toHaveBeenCalled();
+    expect((await ports.git.readRefs(repoId)).head.branch).toBe('punto-de-partida');
+
+    drag();
+    const confirm = await screen.findByRole('button', { name: 'Cambiar a dev y hacer merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    expect(await within(grid).findByTitle('Rama activa dev')).toBeVisible();
+    expect(merge).toHaveBeenCalledExactlyOnceWith(repoId, source.id, {
+      checkoutTarget: true,
+      precondition: {
+        sourceRef: source.id,
+        targetRef: target.id,
+        sourceOid: source.tip,
+        targetOid: target.tip,
+      },
+    });
+    const finalRefs = await ports.git.readRefs(repoId);
+    const merged = (await ports.git.readCommit(repoId, finalRefs.head.sha)).commit;
+    expect(merged.parents).toEqual([target.tip, source.tip]);
+    expect(finalRefs.branches.find((branch) => branch.id === source.id)?.tip).toBe(source.tip);
+  });
+
+  it('abre Resolver en la rama destino si el merge posterior al checkout tiene conflictos', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const repoId = 'gitthul';
+    await ports.git.createStash(repoId, 'WIP del fixture', { includeUntracked: true });
+    await ports.git.checkout(repoId, { kind: 'branch', name: 'dev' });
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    const grid = await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => {
+      useWorkingStore.getState().openActionPreview({
+        kind: 'merge',
+        source: {
+          kind: 'branch',
+          name: 'fix/push-rechazado',
+          ref: 'refs/heads/fix/push-rechazado',
+        },
+        target: { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
+        headBranch: 'dev',
+      });
+    });
+    const confirm = await screen.findByRole('button', { name: 'Cambiar a main y hacer merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    expect(await screen.findByRole('region', { name: 'En conflicto' })).toBeVisible();
+    expect(within(grid).getByTitle('Rama activa main')).toBeVisible();
+    expect((await ports.git.readRepository(repoId)).operation).toMatchObject({
+      kind: 'merge',
+      target: 'main',
+    });
+  });
+
   it('clic derecho sobre una rama local abre su menú, con lo de otras fases deshabilitado', async () => {
     const user = userEvent.setup();
 

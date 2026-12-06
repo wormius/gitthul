@@ -469,11 +469,18 @@ export interface GitPort {
     query?: GitQuery,
   ) => Promise<IntegrationPreview>;
 
-  /** Trae `source` a la rama activa. Con `noFastForward` siempre deja commit de fusión. */
+  /**
+   * Trae `source` a la rama activa. Con `checkoutTarget`, cambia primero a la
+   * rama local de la precondición. Con `noFastForward`, exige un commit de fusión.
+   */
   merge: (
     id: RepoId,
     source: string,
-    options?: { noFastForward?: boolean; precondition?: IntegrationPrecondition },
+    options?: {
+      noFastForward?: boolean;
+      checkoutTarget?: boolean;
+      precondition?: IntegrationPrecondition;
+    },
     query?: GitQuery,
   ) => Promise<Repository>;
   /** Reescribe los commits propios de la rama activa encima de `onto`. */

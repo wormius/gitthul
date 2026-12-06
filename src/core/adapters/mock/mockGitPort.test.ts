@@ -1854,6 +1854,272 @@ describe('fusionar', () => {
   });
 });
 
+describe('fusionar con cambio de rama', () => {
+  it('resuelve las refs completas y deshace el checkout y el avance con un solo paso', async () => {
+    const original = await git.readRefs('dotfiles');
+    await git.createBranch('dotfiles', 'destino', { kind: 'commit', sha: original.head.sha });
+    const before = await git.readRefs('dotfiles');
+    const undoBefore = await git.readUndoStack('dotfiles');
+    const source = 'refs/heads/main';
+    const target = 'refs/heads/destino';
+    const preview = await git.previewIntegration('dotfiles', 'merge', source, target);
+    expect(preview).toMatchObject({ source: 'main', target: 'destino', fastForward: true });
+    expect(preview.precondition).toMatchObject({ sourceRef: source, targetRef: target });
+
+    await git.merge('dotfiles', source, {
+      checkoutTarget: true,
+      precondition: preview.precondition,
+    });
+    const after = await git.readRefs('dotfiles');
+    expect(after.head).toMatchObject({ branch: 'destino', sha: preview.precondition.sourceOid });
+    expect(after.worktrees.find((worktree) => worktree.isMain)).toMatchObject({
+      branch: 'destino',
+      head: after.head.sha,
+    });
+    const undoAfter = await git.readUndoStack('dotfiles');
+    expect(undoAfter.undo).toHaveLength(undoBefore.undo.length + 1);
+    expect(undoAfter.undo[0]).toMatchObject({
+      labelKey: 'undo.merge',
+      params: { source: 'main', target: 'destino' },
+    });
+    await git.undo('dotfiles');
+    expect(await git.readRefs('dotfiles')).toEqual(before);
+  });
+
+  it('valida el origen remoto exacto aunque exista una rama local con el mismo nombre', async () => {
+    const source = 'refs/remotes/origin/dev';
+    const original = await git.readRefs('gitthul');
+    const remote = original.branches.find((branch) => branch.id === source)!;
+    await git.createBranch('gitthul', remote.name, { kind: 'branch', name: 'main' });
+    await git.createBranch('gitthul', 'destino-remoto', { kind: 'commit', sha: remote.tip });
+    const preview = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/destino-remoto',
+    );
+    expect(preview.source).toBe('origin/dev');
+    expect(preview.precondition.sourceOid).toBe(remote.tip);
+    const before = await git.readStatus('gitthul');
+
+    await git.merge('gitthul', source, {
+      checkoutTarget: true,
+      precondition: preview.precondition,
+    });
+    const refs = await git.readRefs('gitthul');
+    const status = await git.readStatus('gitthul');
+    expect(refs.head).toMatchObject({ branch: 'destino-remoto', sha: remote.tip });
+    expect(refs.stashes).toEqual(original.stashes);
+    expect([...status.staged, ...status.unstaged]).toEqual(
+      expect.arrayContaining([...before.staged, ...before.unstaged]),
+    );
+    expect(status.unstaged.filter((file) => file.change === 'untracked')).toEqual(
+      before.unstaged.filter((file) => file.change === 'untracked'),
+    );
+    await git.undo('gitthul');
+    expect(await git.readStatus('gitthul')).toEqual(before);
+  });
+
+  it.each(['sourceOid', 'targetOid'] as const)(
+    'rechaza %s obsoleto sin tocar HEAD, WIP ni deshacer',
+    async (field) => {
+      const source = 'refs/remotes/origin/dev';
+      const { precondition } = await git.previewIntegration(
+        'gitthul',
+        'merge',
+        source,
+        'refs/heads/dev',
+      );
+      const before = await git.readRefs('gitthul');
+      const status = await git.readStatus('gitthul');
+      const undo = await git.readUndoStack('gitthul');
+
+      await expect(
+        git.merge('gitthul', source, {
+          checkoutTarget: true,
+          precondition: { ...precondition, [field]: 'f'.repeat(40) },
+        }),
+      ).rejects.toMatchObject({
+        code: 'ref.stale',
+        params: { ref: field === 'sourceOid' ? precondition.sourceRef : precondition.targetRef },
+      });
+      expect(await git.readRefs('gitthul')).toEqual(before);
+      expect(await git.readStatus('gitthul')).toEqual(status);
+      expect(await git.readUndoStack('gitthul')).toEqual(undo);
+    },
+  );
+
+  it('no cambia a una rama presente en otro worktree', async () => {
+    const before = await git.readRefs('gitthul');
+    const occupied = before.worktrees.find((worktree) => !worktree.isMain)!;
+    const source = 'refs/heads/dev';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      `refs/heads/${occupied.branch}`,
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'worktree.branchInUse',
+      params: { branch: occupied.branch, path: occupied.path },
+    });
+    expect(await git.readRefs('gitthul')).toEqual(before);
+    expect((await git.readUndoStack('gitthul')).undo).toEqual([]);
+  });
+
+  it('conserva un archivo no rastreado que estorba el checkout', async () => {
+    const saved = await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.createBranch('gitthul', 'colisión', { kind: 'commit', sha: saved.stashes[0]!.sha });
+    await git.applyStash('gitthul', 0);
+    const before = await git.readRefs('gitthul');
+    const status = await git.readStatus('gitthul');
+    const undo = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/dev';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/colisión',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'branch.checkoutBlocked',
+      params: { branch: 'colisión' },
+    });
+    expect(await git.readRefs('gitthul')).toEqual(before);
+    expect(await git.readStatus('gitthul')).toEqual(status);
+    expect(await git.readUndoStack('gitthul')).toEqual(undo);
+  });
+
+  it('conserva el checkout y el WIP cuando solo el merge encuentra la colisión', async () => {
+    const saved = await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.createBranch('gitthul', 'entrante', { kind: 'commit', sha: saved.stashes[0]!.sha });
+    await git.createBranch('gitthul', 'destino', { kind: 'branch', name: 'main' });
+    await git.applyStash('gitthul', 0);
+    const before = await git.readStatus('gitthul');
+    const undoBefore = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/entrante';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/destino',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'unknown',
+    });
+    expect((await git.readRefs('gitthul')).head).toMatchObject({
+      branch: 'destino',
+      sha: precondition.targetOid,
+    });
+    expect((await git.readRepository('gitthul')).operation).toEqual({ kind: 'none' });
+    expect((await git.readStatus('gitthul')).unstaged).toEqual(
+      expect.arrayContaining([...before.unstaged]),
+    );
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(undoBefore.undo.length + 1);
+    await git.undo('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+    expect(await git.readStatus('gitthul')).toEqual(before);
+  });
+
+  it('reconoce el destino que ya está activo en el worktree actual', async () => {
+    const id = 'gitthul-worktree';
+    const before = await git.readRefs(id);
+    const current = `refs/heads/${before.head.branch}`;
+    const { precondition } = await git.previewIntegration(id, 'merge', current, current);
+
+    await expect(
+      git.merge(id, current, { checkoutTarget: true, precondition }),
+    ).resolves.toMatchObject({ head: before.head.branch });
+    expect(await git.readRefs(id)).toEqual(before);
+    expect((await git.readUndoStack(id)).undo).toEqual([]);
+  });
+
+  it('se detiene en la restauración del auto-stash sin integrar la rama', async () => {
+    const initial = await git.readStatus('gitthul');
+    git = createMockGitPort({ latency: NO_LATENCY, autoStashConflicts: [initial.staged[0]!.path] });
+    const source = 'refs/heads/main';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/dev',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'checkout.restoreFailed',
+      params: { branch: 'dev', count: 1 },
+    });
+    expect((await git.readRefs('gitthul')).head).toMatchObject({
+      branch: 'dev',
+      sha: precondition.targetOid,
+    });
+    expect((await git.readStatus('gitthul')).recoveryOperation).toBe('autoStash');
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(1);
+    await git.undo('gitthul');
+    expect(await git.readStatus('gitthul')).toEqual(initial);
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+  });
+
+  it('conserva el conflicto de merge en la rama de destino y registra un deshacer', async () => {
+    await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.checkout('gitthul', { kind: 'branch', name: 'dev' });
+    const undo = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/fix/push-rechazado';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/main',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'merge.conflict',
+      params: { source: 'fix/push-rechazado', target: 'main', count: 2 },
+    });
+    expect((await git.readRepository('gitthul')).operation).toMatchObject({
+      kind: 'merge',
+      target: 'main',
+    });
+    expect((await git.readStatus('gitthul')).conflicted).toHaveLength(2);
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(undo.undo.length + 1);
+    await git.abortOperation('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+    expect((await git.readStatus('gitthul')).conflicted).toEqual([]);
+    await git.undo('gitthul');
+    await git.undo('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('dev');
+  });
+
+  it.each(['merge', 'rebase'] as const)(
+    'acepta refs completas para %s en el destino activo',
+    async (kind) => {
+      const source = 'refs/heads/dev';
+      const { precondition } = await git.previewIntegration(
+        'gitthul',
+        kind,
+        source,
+        'refs/heads/main',
+      );
+      await expect(git[kind]('gitthul', source, { precondition })).resolves.toMatchObject({
+        head: 'main',
+      });
+    },
+  );
+});
+
 describe('rebasar', () => {
   it('reescribe los commits propios encima de la base, sin dejar los viejos', async () => {
     const before = await git.readCommits('gitthul');

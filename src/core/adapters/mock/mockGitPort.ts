@@ -335,6 +335,50 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
     throw conflictErrorFor(outcome.repo.repository.operation, outcome.conflicts.length);
   };
 
+  const checkoutWithLocalChanges = (
+    repo: MockRepo,
+    target: RefTarget,
+    options?: Parameters<GitPort['checkout']>[2],
+  ): MockRepo => {
+    const dirty = repo.status.staged.length + repo.status.unstaged.length;
+    if (dirty > 0 && options?.autoStash !== true) {
+      throw new GitOperationError('checkout.dirtyTree', { branch: labelOf(target), count: dirty });
+    }
+
+    const stashed =
+      dirty > 0
+        ? stashIn(repo, `WIP on ${repo.refs.head.branch ?? 'HEAD'}`, {}, random.hex(40), Date.now())
+        : repo;
+    const switched = checkoutIn(stashed, target, options?.remoteMode);
+    const branch = switched.refs.head.branch;
+    if (branch !== null && branch !== repo.refs.head.branch) {
+      const occupied = repo.refs.worktrees.find((worktree) => {
+        if (worktree.path === repo.repository.path) return false;
+        const other = at(worktree.path);
+        return (other ? other.refs.head.branch : worktree.branch) === branch;
+      });
+      if (occupied) {
+        throw new GitOperationError('worktree.branchInUse', { branch, path: occupied.path });
+      }
+    }
+
+    const untracked = stashed.status.unstaged.filter((change) => change.change === 'untracked');
+    if (untracked.length > 0 && switched.refs.head.sha !== repo.refs.head.sha) {
+      const before = revisionSnapshot(repo, repo.refs.head.sha);
+      const after = revisionSnapshot(repo, switched.refs.head.sha);
+      const incoming = snapshotDifference(before, after).filter(
+        (file) => file.change !== 'deleted',
+      );
+      if (localPathCollision(untracked, incoming)) {
+        throw new GitOperationError('branch.checkoutBlocked', { branch: labelOf(target) });
+      }
+    }
+
+    const stash =
+      stashed.refs.stashes.length > repo.refs.stashes.length ? stashed.refs.stashes[0] : undefined;
+    return stash ? restoreAutoStashIn(switched, stash, autoStashConflicts) : switched;
+  };
+
   const identities = new Map<RepoId, Person>();
   return {
     integrationWritesAvailable: true,
@@ -1142,8 +1186,6 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('checkout');
 
       const repo = find(id);
-      const dirty = repo.status.staged.length + repo.status.unstaged.length;
-
       if (target.kind === 'remoteBranch') {
         const remote = repo.refs.branches.find(
           (branch) => branch.kind === 'remote' && branch.name === target.name,
@@ -1160,37 +1202,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         }
       }
 
-      if (dirty > 0 && options?.autoStash !== true) {
-        throw new GitOperationError('checkout.dirtyTree', {
-          branch: labelOf(target),
-          count: dirty,
-        });
-      }
-
-      /*
-       * El guardado automático usa la redacción de git —`WIP on main`— y no una
-       * cadena de i18n: el mensaje de un stash es un dato del repositorio, como
-       * el de un commit, y quedaría escrito en el idioma que estuviera puesto el
-       * día que se guardó.
-       */
-      const stashed =
-        dirty > 0
-          ? stashIn(
-              repo,
-              `WIP on ${repo.refs.head.branch ?? 'HEAD'}`,
-              {},
-              random.hex(40),
-              Date.now(),
-            )
-          : repo;
-      const switched = checkoutIn(stashed, target, options?.remoteMode);
-      const autoStash =
-        stashed.refs.stashes.length > repo.refs.stashes.length
-          ? stashed.refs.stashes[0]
-          : undefined;
-      const restored = autoStash
-        ? restoreAutoStashIn(switched, autoStash, autoStashConflicts)
-        : switched;
+      const restored = checkoutWithLocalChanges(repo, target, options);
       const saved = store(
         remember(repo, restored, 'undo.checkout', {
           branch: labelOf(target),
@@ -1266,13 +1278,74 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('merge');
 
       const repo = busyOrThrow(id);
+      const precondition = options?.precondition;
+      if (options?.checkoutTarget) {
+        const branch = branchNamed(repo, source);
+        if (
+          !precondition ||
+          source !== precondition.sourceRef ||
+          branch?.id !== source ||
+          branch.tip !== precondition.sourceOid
+        ) {
+          throw new GitOperationError('ref.stale', { ref: source });
+        }
+        const target = branchNamed(repo, precondition.targetRef);
+        if (
+          target?.kind !== 'local' ||
+          target.id !== precondition.targetRef ||
+          target.tip !== precondition.targetOid
+        ) {
+          throw new GitOperationError('ref.stale', { ref: precondition.targetRef });
+        }
+        if (repo.status.conflicted.length > 0) {
+          throw new GitOperationError('resolve.stillConflicted', {
+            count: repo.status.conflicted.length,
+          });
+        }
+
+        const params = { source: branch.name, target: target.name };
+        const switched =
+          repo.refs.head.branch === target.name
+            ? repo
+            : checkoutWithLocalChanges(
+                repo,
+                { kind: 'branch', name: target.name },
+                { autoStash: true },
+              );
+        if (switched.stashRecovery) {
+          store(remember(repo, switched, 'undo.merge', params));
+          throw new GitOperationError('checkout.restoreFailed', {
+            branch: target.name,
+            count: switched.status.conflicted.length,
+          });
+        }
+
+        const incoming = [
+          ...sideOf(
+            filesTouched(switched, commitsBetween(switched, branch.tip, target.tip)),
+          ).values(),
+        ];
+        const local = [...switched.status.staged, ...switched.status.unstaged];
+        if (localPathCollision(local, incoming)) {
+          store(remember(repo, switched, 'undo.merge', params));
+          throw new GitOperationError(
+            'unknown',
+            {},
+            { output: 'error: local changes would be overwritten by merge' },
+          );
+        }
+        const outcome = mergeIn(switched, branch, options, random.hex(40), Date.now());
+        const next = remember(repo, outcome.repo, 'undo.merge', params);
+        if (outcome.conflicts.length > 0) stopAt({ ...outcome, repo: next });
+        return store(next).repository;
+      }
+
       const branch = branchOrThrow(repo, source);
       const target = headName(repo);
-      const precondition = options?.precondition;
       if (
         precondition !== undefined &&
         (precondition.sourceRef !== source ||
-          precondition.targetRef !== target ||
+          !isHeadRef(repo, precondition.targetRef) ||
           precondition.sourceOid !== branch.tip ||
           precondition.targetOid !== repo.refs.head.sha)
       ) {
@@ -1283,7 +1356,8 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       if (outcome.conflicts.length > 0)
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.merge', {}) });
 
-      return store(remember(repo, outcome.repo, 'undo.merge', { source, target })).repository;
+      return store(remember(repo, outcome.repo, 'undo.merge', { source: branch.name, target }))
+        .repository;
     },
 
     rebase: async (id, onto, options, query) => {
@@ -1296,7 +1370,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       if (
         precondition !== undefined &&
         (precondition.sourceRef !== onto ||
-          precondition.targetRef !== headName(repo) ||
+          !isHeadRef(repo, precondition.targetRef) ||
           precondition.sourceOid !== branch.tip ||
           precondition.targetOid !== repo.refs.head.sha)
       ) {
@@ -1308,7 +1382,10 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.rebase', {}) });
 
       return store(
-        remember(repo, outcome.repo, 'undo.rebase', { source: headName(repo), target: onto }),
+        remember(repo, outcome.repo, 'undo.rebase', {
+          source: headName(repo),
+          target: branch.name,
+        }),
       ).repository;
     },
 
@@ -3051,6 +3128,25 @@ function withRefs(repo: MockRepo, refs: RefsSnapshot): MockRepo {
   return { ...repo, refs };
 }
 
+function refsAfterCheckout(repo: MockRepo, branch: string | null, sha: Sha): RefsSnapshot {
+  const { path } = repo.repository;
+  const linked = repo.refs.worktrees.some((worktree) => worktree.path === path && !worktree.isMain);
+  return {
+    ...repo.refs,
+    head: { branch, sha, detached: branch === null },
+    branches: repo.refs.branches.map((candidate) => {
+      if (candidate.kind !== 'local') return candidate;
+      const isHead = candidate.name === branch;
+      const updated = { ...candidate, isHead };
+      if (isHead && linked) return { ...updated, checkedOutIn: path };
+      return candidate.checkedOutIn === path ? withoutCheckout(updated) : updated;
+    }),
+    worktrees: repo.refs.worktrees.map((worktree) =>
+      worktree.path === path ? { ...worktree, branch: branch ?? 'HEAD', head: sha } : worktree,
+    ),
+  };
+}
+
 function switchTo(repo: MockRepo, name: string): MockRepo {
   const branch = localBranch(repo, name);
 
@@ -3058,13 +3154,7 @@ function switchTo(repo: MockRepo, name: string): MockRepo {
 
   return {
     ...repo,
-    refs: {
-      ...repo.refs,
-      head: { branch: name, sha: branch.tip, detached: false },
-      branches: repo.refs.branches.map((candidate) =>
-        candidate.kind === 'local' ? { ...candidate, isHead: candidate.name === name } : candidate,
-      ),
-    },
+    refs: refsAfterCheckout(repo, name, branch.tip),
     repository: { ...repo.repository, head: name },
   };
 }
@@ -3139,13 +3229,7 @@ function checkoutIn(
 
   return {
     ...repo,
-    refs: {
-      ...repo.refs,
-      head: { branch: null, sha, detached: true },
-      branches: repo.refs.branches.map((candidate) =>
-        candidate.isHead ? { ...candidate, isHead: false } : candidate,
-      ),
-    },
+    refs: refsAfterCheckout(repo, null, sha),
     repository: { ...repo.repository, head: shortSha(sha) },
   };
 }
@@ -3432,8 +3516,17 @@ function headName(repo: MockRepo): string {
   return repo.refs.head.branch ?? shortSha(repo.refs.head.sha);
 }
 
+function isHeadRef(repo: MockRepo, ref: string): boolean {
+  return (
+    ref === headName(repo) ||
+    (repo.refs.head.branch !== null && ref === `refs/heads/${repo.refs.head.branch}`)
+  );
+}
+
 function branchNamed(repo: MockRepo, name: string): Branch | undefined {
-  return repo.refs.branches.find((branch) => branch.name === name);
+  return repo.refs.branches.find(
+    (branch) => branch.id === name || (!name.startsWith('refs/') && branch.name === name),
+  );
 }
 
 function branchOrThrow(repo: MockRepo, name: string): Branch {
@@ -3492,6 +3585,24 @@ function commitsBetween(repo: MockRepo, from: Sha, to: Sha): readonly Commit[] {
 
 function filesTouched(repo: MockRepo, commits: readonly Commit[]): readonly FileChange[] {
   return commits.flatMap((commit) => [...filesOf(repo.history, commit.sha)]);
+}
+
+function localPathCollision(
+  local: readonly FileChange[],
+  incoming: readonly FileChange[],
+): boolean {
+  const overlaps = (left: string, right: string) =>
+    left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+  return incoming.some((file) =>
+    local.some((change) => {
+      if (change.change === 'untracked')
+        return file.change !== 'deleted' && overlaps(change.path, file.path);
+      return (
+        overlaps(change.path, file.path) ||
+        (file.previousPath !== undefined && overlaps(change.path, file.previousPath))
+      );
+    }),
+  );
 }
 
 /** Lo que un lado le hizo a cada archivo en total: manda el cambio más reciente. */
@@ -3587,8 +3698,8 @@ function previewOf(
 
   return {
     kind,
-    source,
-    target,
+    source: from.name,
+    target: onto.name,
     // Fusionar trae los commits del origen; rebasar reescribe los del destino.
     commits: kind === 'merge' ? theirs : ours,
     fastForward,

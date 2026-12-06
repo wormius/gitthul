@@ -135,6 +135,14 @@ que se deshicieron no aparecen como diferencias. Las comparaciones con WIP
 muestran el efecto neto hasta los archivos actuales, incluidos los archivos
 nuevos que Git no ignora.
 
+## Hacer merge arrastrando ramas
+
+Arrastra la rama de origen y suéltala sobre la rama local de destino en el grafo
+o en el panel de referencias. La vista previa indica la dirección del merge y
+los commits que se incorporarían. Si estás en otra rama, verás un botón como
+**Cambiar a main y hacer merge**. Al confirmar, GitThul cambia a la rama de
+destino y realiza el merge. Si hay conflictos en el merge, Resolver se abre ahí.
+
 ## Aplicar commits sin hacer commit
 
 Selecciona uno o varios commits en el grafo, abre su menú contextual y elige

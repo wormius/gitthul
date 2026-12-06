@@ -33,16 +33,29 @@ export type IntegrationOffer = 'merge-rebase-compare' | 'compare-only';
  * Qué acciones ofrecer cuando se suelta `source` sobre `target`.
  *
  * Devuelve `null` cuando no tiene sentido —la misma referencia sobre sí misma—.
- * Un tag en cualquiera de los dos lados reduce la oferta a solo comparar,
- * porque no se puede fusionar ni rebasar sobre un tag.
+ * Un tag en cualquiera de los dos lados o una rama remota como destino
+ * reduce la oferta a solo comparar.
  */
 export function integrationOffer(source: DragRef, target: DragRef): IntegrationOffer | null {
-  // No se puede soltar sobre sí misma.
-  if (source.kind === target.kind && source.name === target.name) return null;
+  const sameReference =
+    source.ref === undefined || target.ref === undefined
+      ? source.kind === target.kind && source.name === target.name
+      : source.ref === target.ref;
+  if (sameReference) return null;
 
-  // Si alguno es tag: solo comparar.
-  if (source.kind === 'tag' || target.kind === 'tag') return 'compare-only';
+  if (source.kind === 'tag' || target.kind === 'tag' || target.ref?.startsWith('refs/remotes/')) {
+    return 'compare-only';
+  }
 
-  // Dos ramas: fusionar + rebasar + comparar.
   return 'merge-rebase-compare';
+}
+
+/** Un destino local explícito permite preparar un merge incluso con HEAD desacoplado. */
+export function canDropReference(source: DragRef, target: DragRef, headBranch: string | null) {
+  const offer = integrationOffer(source, target);
+  return (
+    offer !== null &&
+    (headBranch !== null ||
+      (offer === 'merge-rebase-compare' && target.ref?.startsWith('refs/heads/') === true))
+  );
 }

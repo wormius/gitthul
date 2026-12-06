@@ -1074,6 +1074,7 @@ export const de: Messages = {
   'working.actionPreview.commits': '{count} Commits werden übernommen',
   'working.actionPreview.conflicts': '{count} erwartete Konflikte',
   'working.actionPreview.merge': 'Merge von {source} in {target} durchführen',
+  'working.actionPreview.switchAndMerge': 'Zu {target} wechseln und zusammenführen',
   'working.actionPreview.rebase': 'Rebase von {target} auf {source} durchführen',
   'working.actionPreview.compare': 'Vergleichen',
   'working.actionPreview.cancel': 'Abbrechen',

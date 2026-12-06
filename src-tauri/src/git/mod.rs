@@ -1513,19 +1513,13 @@ pub async fn git_merge(
         let _guard = repository_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let before =
-            undo_checkpoint::Checkpoint::capture_merge(&repository, precondition.source_oid())
-                .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
-        let result = with_prepared_checkpoint(
+        let result = merge_with_checkpoint(
             &repository_id,
             &repository,
             &undo,
-            "undo.merge",
-            before,
-            || {
-                integration::merge(&repository, &source, &options, &precondition)
-                    .map_err(map_integration_error)
-            },
+            &source,
+            &options,
+            &precondition,
         );
         resolutions.clear_repository(&repository_id);
         result
@@ -1535,6 +1529,90 @@ pub async fn git_merge(
         GitCommandError::internal("La fusión se interrumpió")
             .with_diagnostic(diagnostics::Diagnostic::task("git_merge.task", &error))
     })?;
+    result
+}
+
+fn merge_with_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    source: &str,
+    options: &integration::MergeOptions,
+    precondition: &integration::IntegrationPrecondition,
+) -> Result<Repository, GitCommandError> {
+    const LABEL: &str = "undo.merge";
+    use undo_checkpoint::Checkpoint;
+
+    let merge = || {
+        integration::merge(repository, source, options, precondition).map_err(map_integration_error)
+    };
+    let checkout_target = || {
+        integration::merge_checkout_target(repository, source, precondition)
+            .map_err(map_integration_error)
+    };
+    let branch = if options.checkout_target {
+        checkout_target()?
+    } else {
+        None
+    };
+    let Some(branch) = branch else {
+        let before = Checkpoint::capture_merge(repository, precondition.source_oid())
+            .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+        return with_prepared_checkpoint(id, repository, undo, LABEL, before, merge);
+    };
+
+    let check_worktree = || {
+        let worktrees = refs::read_worktrees(repository).map_err(|error| {
+            GitCommandError::new("unknown", json!({})).with_diagnostic(refs_write_diagnostic(error))
+        })?;
+        if let Some(taken) = worktrees.iter().find(|worktree| worktree.branch == branch) {
+            return Err(GitCommandError::new(
+                "worktree.branchInUse",
+                json!({ "branch": branch, "path": taken.path }),
+            ));
+        }
+        Ok(())
+    };
+    check_worktree()?;
+    // Both writes belong to one undo step. The merge runs in a different tree
+    // from the one we're capturing, so the normal merge-only scope is unsafe.
+    let before = Checkpoint::capture(
+        repository,
+        &[
+            precondition.target_oid().to_owned(),
+            precondition.source_oid().to_owned(),
+        ],
+    )
+    .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    let revalidate = checkout_target().and_then(|current_target| {
+        if current_target != Some(branch) {
+            return Err(GitCommandError::new("ref.stale", json!({ "ref": branch })));
+        }
+        check_worktree()
+    });
+    if let Err(error) = revalidate {
+        let _ = before.recovery_complete_preview();
+        return Err(error);
+    }
+    before
+        .recovery_set_label(LABEL)
+        .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    let target = ref_write::RefTarget::Branch {
+        name: branch.to_owned(),
+    };
+    let checkout_options = ref_write::CheckoutOptions::integration_target(
+        source,
+        precondition.source_oid(),
+        precondition.target_oid(),
+    );
+    if let Err(error) = ref_write::checkout(repository, &target, &checkout_options) {
+        finish_checkout_checkpoint(id, repository, undo, before, LABEL, Some(&error))
+            .map_err(|error| map_checkout_error(error, branch))?;
+        return Err(map_checkout_error(error, branch));
+    }
+    let result = merge();
+    finish_checkout_checkpoint(id, repository, undo, before, LABEL, None)
+        .map_err(|error| map_checkout_error(error, branch))?;
     result
 }
 
@@ -2801,6 +2879,21 @@ fn checkout_with_checkpoint(
         WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
     })?;
     let result = ref_write::checkout(repository, target, options);
+    finish_checkout_checkpoint(id, repository, undo, before, label, result.as_ref().err())?;
+    result
+}
+
+fn finish_checkout_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    before: Arc<undo_checkpoint::Checkpoint>,
+    label: &'static str,
+    checkout_error: Option<&ref_write::WriteRefError>,
+) -> Result<(), ref_write::WriteRefError> {
+    use ref_write::WriteRefError;
+    use undo_checkpoint::Checkpoint;
+
     let after = Checkpoint::after(repository, &before).map_err(|error| {
         WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
             "write.recovery",
@@ -2809,7 +2902,7 @@ fn checkout_with_checkpoint(
             ),
         ))
     })?;
-    if let Err(WriteRefError::AutoStashBlocked { stash }) = &result {
+    if let Some(WriteRefError::AutoStashBlocked { stash }) = checkout_error {
         // A second stash apply can hit the same filters that prevented the
         // initial cleanup. The checkpoint restores the saved bytes and index.
         if let Err(error) =
@@ -2826,7 +2919,7 @@ fn checkout_with_checkpoint(
     } else {
         undo.remember_checkpoint(id, before, after, label);
     }
-    result
+    Ok(())
 }
 
 fn map_checkout_error(error: ref_write::WriteRefError, label: &str) -> GitCommandError {

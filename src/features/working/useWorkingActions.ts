@@ -110,7 +110,12 @@ export interface WorkingActions extends WorkingMenuActions {
     ignoreWhitespace: boolean,
   ) => void;
   /** Fusiona `source` dentro de la rama activa — F2.8. */
-  confirmMerge: (source: string, target: string, precondition: IntegrationPrecondition) => void;
+  confirmMerge: (
+    source: string,
+    target: string,
+    precondition: IntegrationPrecondition,
+    checkoutTarget: boolean,
+  ) => void;
   /** Rebasa la rama activa sobre `source` — F2.8. */
   confirmRebase: (source: string, target: string, precondition: IntegrationPrecondition) => void;
   /** Guarda los cambios en un stash con mensaje automático — F2.8+. */
@@ -994,25 +999,30 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
         });
       },
 
-      confirmMerge: (source, target, precondition) => {
+      confirmMerge: (source, target, precondition, checkoutTarget) => {
         store().closeActionPreview();
-        write(async () => {
-          await git.merge(repoId, source, { precondition });
-          applyRefs(await git.readRefs(repoId));
-          applyStatus(await git.readStatus(repoId));
-          store().bumpHistory();
-          shell().setStatus({
-            tone: 'success',
-            key: 'working.status.merged',
-            params: { source, target },
-          });
-        });
+        write(
+          async () => {
+            await closeOperation(() =>
+              git.merge(repoId, precondition.sourceRef, {
+                precondition,
+                ...(checkoutTarget ? { checkoutTarget: true } : {}),
+              }),
+            );
+            shell().setStatus({
+              tone: 'success',
+              key: 'working.status.merged',
+              params: { source, target },
+            });
+          },
+          { refreshOnFailure: true },
+        );
       },
 
       confirmRebase: (source, target, precondition) => {
         store().closeActionPreview();
         write(async () => {
-          await git.rebase(repoId, source, { precondition });
+          await git.rebase(repoId, precondition.sourceRef, { precondition });
           applyRefs(await git.readRefs(repoId));
           applyStatus(await git.readStatus(repoId));
           store().bumpHistory();

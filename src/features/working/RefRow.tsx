@@ -3,7 +3,7 @@ import { ContextMenu } from '@ui/ContextMenu';
 import { useDragSource, useDropTarget, type DropVerdict } from '@ui/dragLayerUtils';
 import type { MenuEntry } from '@ui/menuUtils';
 
-import { isDragRef, type DragRef } from './integration';
+import { integrationOffer, isDragRef, type DragRef } from './integration';
 import { RefIcon, type RefIconKind } from './RefIcon';
 import styles from './RefRow.module.css';
 
@@ -180,9 +180,7 @@ function DraggableRow({
   const dropProps = useDropTarget({
     accepts: (payload): DropVerdict | null => {
       if (!isDragRef(payload)) return null;
-      if (payload.kind === drag.kind && payload.name === drag.name) return null;
-
-      return 'valid';
+      return integrationOffer(payload, drag) === null ? null : 'valid';
     },
     onDrop: (payload) => {
       if (isDragRef(payload)) onDrop?.(payload);

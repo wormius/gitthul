@@ -24,6 +24,10 @@ impl IntegrationPrecondition {
     pub(super) fn source_oid(&self) -> &str {
         &self.source_oid
     }
+
+    pub(super) fn target_oid(&self) -> &str {
+        &self.target_oid
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -37,6 +41,8 @@ pub struct CommitSequencePrecondition {
 #[serde(rename_all = "camelCase")]
 pub struct MergeOptions {
     no_fast_forward: bool,
+    #[serde(default)]
+    pub(super) checkout_target: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,7 +113,7 @@ pub fn merge(
     options: &MergeOptions,
     precondition: &IntegrationPrecondition,
 ) -> Result<Repository, IntegrationError> {
-    verify(repository, source, precondition)?;
+    verify(repository, source, precondition, true)?;
     let mut args = vec!["merge", "--no-edit"];
     if options.no_fast_forward {
         args.push("--no-ff");
@@ -138,8 +144,8 @@ pub fn merge(
     })?;
     if count > 0 {
         return Err(IntegrationError::MergeConflict {
-            source: precondition.source_ref.clone(),
-            target: precondition.target_ref.clone(),
+            source: display_ref(&precondition.source_ref).to_owned(),
+            target: display_ref(&precondition.target_ref).to_owned(),
             count,
         }
         .with_diagnostic(diagnostic));
@@ -147,12 +153,36 @@ pub fn merge(
     Err(IntegrationError::Diagnostic(diagnostic))
 }
 
+/// Decide whether the explicitly selected local target requires a switch.
+/// Both refs must resolve exactly as previewed before a switch is allowed.
+pub(super) fn merge_checkout_target<'a>(
+    repository: &Path,
+    source: &str,
+    precondition: &'a IntegrationPrecondition,
+) -> Result<Option<&'a str>, IntegrationError> {
+    let target = precondition
+        .target_ref
+        .strip_prefix("refs/heads/")
+        .filter(|branch| !branch.is_empty())
+        .ok_or_else(|| IntegrationError::Stale(precondition.target_ref.clone()))?;
+    if !source.starts_with("refs/heads/") && !source.starts_with("refs/remotes/") {
+        return Err(IntegrationError::Stale(source.to_owned()));
+    }
+    let current = verify(repository, source, precondition, false)?;
+    if !current && stash::recovery_kind(repository).is_some() {
+        return Err(IntegrationError::Stash(stash::StashError::Stale(
+            "stash recovery".to_owned(),
+        )));
+    }
+    Ok((!current).then_some(target))
+}
+
 pub fn rebase(
     repository: &Path,
     onto: &str,
     precondition: &IntegrationPrecondition,
 ) -> Result<Repository, IntegrationError> {
-    verify(repository, onto, precondition)?;
+    verify(repository, onto, precondition, true)?;
     let args = ["rebase", &precondition.source_oid];
     let autostash =
         stash::AutostashObservation::capture(repository).map_err(IntegrationError::Stash)?;
@@ -179,8 +209,8 @@ pub fn rebase(
     })?;
     if count > 0 {
         return Err(IntegrationError::RebaseConflict {
-            source: precondition.target_ref.clone(),
-            target: precondition.source_ref.clone(),
+            source: display_ref(&precondition.target_ref).to_owned(),
+            target: display_ref(&precondition.source_ref).to_owned(),
             sha: read_short(repository, "REBASE_HEAD").unwrap_or_else(|| "HEAD".to_owned()),
             count,
         }
@@ -286,7 +316,8 @@ fn verify(
     repository: &Path,
     source: &str,
     precondition: &IntegrationPrecondition,
-) -> Result<(), IntegrationError> {
+    require_current_target: bool,
+) -> Result<bool, IntegrationError> {
     if source != precondition.source_ref {
         return Err(IntegrationError::Stale(source.to_owned()));
     }
@@ -298,27 +329,60 @@ fn verify(
             target: operation_target,
         });
     }
-    if current.head != precondition.target_ref {
-        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
-    }
     let repo = gix::open(repository).map_err(|error| {
         IntegrationError::Diagnostic(Diagnostic::cause("integration.open", &error))
     })?;
-    let source_oid = history::resolve_commit(&repo, &precondition.source_ref).map_err(|error| {
-        IntegrationError::Stale(precondition.source_ref.clone())
-            .with_diagnostic(history_diagnostic(error))
-    })?;
-    let target_oid = history::resolve_commit(&repo, &precondition.target_ref).map_err(|error| {
-        IntegrationError::Stale(precondition.target_ref.clone())
-            .with_diagnostic(history_diagnostic(error))
-    })?;
+    let current_target = if precondition.target_ref.starts_with("refs/") {
+        repo.head_name()
+            .map_err(|error| {
+                IntegrationError::Diagnostic(Diagnostic::cause("integration.readHead", &error))
+            })?
+            .is_some_and(|name| name.as_bstr() == precondition.target_ref.as_bytes())
+    } else {
+        current.head == precondition.target_ref
+    };
+    if require_current_target && !current_target {
+        return Err(IntegrationError::Stale(precondition.target_ref.clone()));
+    }
+    let source_oid = resolve_integration_commit(&repo, &precondition.source_ref)?;
+    let target_oid = resolve_integration_commit(&repo, &precondition.target_ref)?;
     if source_oid.to_string() != precondition.source_oid {
         return Err(IntegrationError::Stale(precondition.source_ref.clone()));
     }
     if target_oid.to_string() != precondition.target_oid {
         return Err(IntegrationError::Stale(precondition.target_ref.clone()));
     }
-    Ok(())
+    Ok(current_target)
+}
+
+fn resolve_integration_commit(
+    repo: &gix::Repository,
+    reference: &str,
+) -> Result<gix::ObjectId, IntegrationError> {
+    let stale = || IntegrationError::Stale(reference.to_owned());
+    if !reference.starts_with("refs/") {
+        return history::resolve_commit(repo, reference)
+            .map_err(|error| stale().with_diagnostic(history_diagnostic(error)));
+    }
+    let mut found = repo.find_reference(reference).map_err(|error| {
+        stale().with_diagnostic(Diagnostic::cause("integration.findRef", &error))
+    })?;
+    if found.name().as_bstr() != reference.as_bytes() {
+        return Err(stale());
+    }
+    found
+        .peel_to_commit()
+        .map(|commit| commit.id)
+        .map_err(|error| {
+            stale().with_diagnostic(Diagnostic::cause("integration.resolveRef", &error))
+        })
+}
+
+fn display_ref(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+        .unwrap_or(reference)
 }
 
 pub(super) fn verify_sequence(
@@ -532,6 +596,204 @@ mod tests {
             target_ref: target.to_owned(),
             target_oid: git(repository, &["rev-parse", target]),
         }
+    }
+
+    #[test]
+    fn merge_checkout_switches_and_merges_with_one_undo_step_preserving_wip() {
+        use super::super::{merge_with_checkpoint, undo::UndoStacks};
+
+        let temporary = repository();
+        let path = temporary.path();
+        let old_head = git(path, &["rev-parse", "HEAD"]);
+        git(path, &["branch", "target"]);
+        git(path, &["switch", "-qc", "source"]);
+        let incoming = commit(path, "incoming.txt", "incoming\n");
+        git(path, &["switch", "-q", "main"]);
+        fs::write(path.join("base.txt"), "staged change\n").unwrap();
+        git(path, &["add", "base.txt"]);
+        fs::write(path.join("base.txt"), "unstaged change\n").unwrap();
+        let status = git(path, &["status", "--porcelain=v2"]);
+        let source = "refs/heads/source";
+        let target = "refs/heads/target";
+        let expected = precondition(path, source, target);
+        let options = MergeOptions {
+            checkout_target: true,
+            ..Default::default()
+        };
+        let undo = UndoStacks::default();
+
+        let merged =
+            merge_with_checkpoint("repo", path, &undo, source, &options, &expected).unwrap();
+        assert_eq!(merged.head, "target");
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), incoming);
+        assert_eq!(git(path, &["rev-parse", "main"]), old_head);
+        assert_eq!(git(path, &["show", ":base.txt"]), "staged change");
+        assert_eq!(
+            fs::read_to_string(path.join("base.txt")).unwrap(),
+            "unstaged change\n"
+        );
+        assert!(git(path, &["stash", "list"]).is_empty());
+        assert_eq!(
+            serde_json::to_value(undo.read("repo")).unwrap()["undo"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        undo.undo("repo", path).unwrap();
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(git(path, &["rev-parse", target]), old_head);
+        assert_eq!(git(path, &["status", "--porcelain=v2"]), status);
+        assert!(!path.join("incoming.txt").exists());
+        undo.redo("repo", path).unwrap();
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), target);
+        assert_eq!(git(path, &["rev-parse", target]), incoming);
+    }
+
+    #[test]
+    fn merge_checkout_leaves_native_merge_conflict_on_selected_branch() {
+        use super::super::{merge_with_checkpoint, undo::UndoStacks};
+
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["branch", "target"]);
+        git(path, &["switch", "-qc", "source"]);
+        let source_oid = commit(path, "base.txt", "source edit\n");
+        git(path, &["switch", "-q", "target"]);
+        let target_oid = commit(path, "base.txt", "target edit\n");
+        git(path, &["switch", "-q", "main"]);
+        let source = "refs/heads/source";
+        let target = "refs/heads/target";
+        let expected = precondition(path, source, target);
+        let options = MergeOptions {
+            checkout_target: true,
+            ..Default::default()
+        };
+        let undo = UndoStacks::default();
+
+        let error =
+            merge_with_checkpoint("repo", path, &undo, source, &options, &expected).unwrap_err();
+        assert_eq!(error.code, "merge.conflict");
+        assert_eq!(
+            error.params,
+            serde_json::json!({ "source": "source", "target": "target", "count": 1 })
+        );
+        assert!(matches!(
+            rediscover(path).unwrap().operation(),
+            RepoOperation::Merge { .. }
+        ));
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), target);
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), target_oid);
+        assert_eq!(git(path, &["rev-parse", "MERGE_HEAD"]), source_oid);
+        undo.undo("repo", path).unwrap();
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert!(git(path, &["status", "--porcelain"]).is_empty());
+    }
+
+    #[test]
+    fn merge_checkout_refuses_stale_refs_and_a_target_occupied_in_another_worktree() {
+        use super::super::{merge_with_checkpoint, undo::UndoStacks};
+
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["branch", "target"]);
+        git(path, &["switch", "-qc", "source"]);
+        commit(path, "incoming.txt", "incoming\n");
+        git(path, &["switch", "-q", "main"]);
+        let source = "refs/heads/source";
+        let target = "refs/heads/target";
+        let options = MergeOptions {
+            checkout_target: true,
+            ..Default::default()
+        };
+        let undo = UndoStacks::default();
+        let expected = precondition(path, source, target);
+        git(path, &["branch", "-f", "target", "source"]);
+
+        let stale =
+            merge_with_checkpoint("repo", path, &undo, source, &options, &expected).unwrap_err();
+        assert_eq!(stale.code, "ref.stale");
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+
+        let worktrees = tempfile::tempdir().unwrap();
+        let linked = worktrees.path().join("linked");
+        git(
+            path,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "target"],
+        );
+        let expected = precondition(path, source, target);
+        let occupied =
+            merge_with_checkpoint("repo", path, &undo, source, &options, &expected).unwrap_err();
+        assert_eq!(occupied.code, "worktree.branchInUse");
+        assert_eq!(occupied.params["branch"], "target");
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(git(&linked, &["symbolic-ref", "HEAD"]), target);
+    }
+
+    #[test]
+    fn merge_checkout_stops_if_restoring_wip_conflicts_before_the_merge() {
+        use super::super::{merge_with_checkpoint, undo::UndoStacks};
+
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["branch", "target"]);
+        git(path, &["switch", "-qc", "source"]);
+        commit(path, "source.txt", "source file\n");
+        git(path, &["switch", "-q", "target"]);
+        let target_oid = commit(path, "base.txt", "target edit\n");
+        git(path, &["switch", "-q", "main"]);
+        fs::write(path.join("base.txt"), "local work\n").unwrap();
+        let source = "refs/heads/source";
+        let target = "refs/heads/target";
+        let expected = precondition(path, source, target);
+        let options = MergeOptions {
+            checkout_target: true,
+            ..Default::default()
+        };
+        let undo = UndoStacks::default();
+
+        let error =
+            merge_with_checkpoint("repo", path, &undo, source, &options, &expected).unwrap_err();
+        assert_eq!(error.code, "checkout.restoreFailed");
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), target);
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), target_oid);
+        assert!(!path.join("source.txt").exists());
+        assert!(matches!(
+            rediscover(path).unwrap().operation(),
+            RepoOperation::None
+        ));
+        assert_eq!(
+            stash::recovery_kind(path),
+            Some(stash::StashRecoveryKind::AutoStash)
+        );
+        assert_eq!(git(path, &["show", "refs/stash:base.txt"]), "local work");
+        undo.undo("repo", path).unwrap();
+        assert_eq!(git(path, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(
+            fs::read_to_string(path.join("base.txt")).unwrap(),
+            "local work\n"
+        );
+        assert!(git(path, &["stash", "list"]).is_empty());
+    }
+
+    #[test]
+    fn merge_current_branch_uses_the_full_source_when_names_are_ambiguous() {
+        let temporary = repository();
+        let path = temporary.path();
+        git(path, &["switch", "-qc", "source"]);
+        let remote = commit(path, "remote.txt", "selected remote\n");
+        git(path, &["update-ref", "refs/remotes/origin/topic", &remote]);
+        git(path, &["switch", "-q", "main"]);
+        git(path, &["switch", "-qc", "origin/topic"]);
+        commit(path, "local.txt", "other local branch\n");
+        git(path, &["switch", "-q", "main"]);
+        let source = "refs/remotes/origin/topic";
+        let expected = precondition(path, source, "refs/heads/main");
+
+        merge(path, source, &MergeOptions::default(), &expected).unwrap();
+        assert_eq!(git(path, &["rev-parse", "HEAD"]), remote);
+        assert!(path.join("remote.txt").is_file());
+        assert!(!path.join("local.txt").exists());
     }
 
     fn merged_repository() -> (TempDir, String, String) {

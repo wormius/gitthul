@@ -1071,6 +1071,7 @@ export const fr: Messages = {
   'working.actionPreview.commits': '{count} commits seront intégrés',
   'working.actionPreview.conflicts': '{count} conflits attendus',
   'working.actionPreview.merge': 'Fusionner {source} dans {target}',
+  'working.actionPreview.switchAndMerge': 'Basculer sur {target} et fusionner',
   'working.actionPreview.rebase': 'Effectuer un rebase de {target} sur {source}',
   'working.actionPreview.compare': 'Comparer',
   'working.actionPreview.cancel': 'Annuler',

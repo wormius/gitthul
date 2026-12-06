@@ -88,7 +88,7 @@ export interface ActionPreviewState {
   kind: 'merge' | 'rebase';
   source: DragRef;
   target: DragRef;
-  headBranch: string;
+  headBranch: string | null;
 }
 
 /**
