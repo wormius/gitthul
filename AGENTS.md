@@ -56,6 +56,11 @@ Los arrastres internos usan los eventos HTML5 del frontend. Mantener
 app.windows[].dragDropEnabled=false en la configuración Tauri: su manejador
 nativo sustituye al de WebView2 y bloquea esos gestos en Windows. La aplicación
 no consume eventos nativos DragDropEvent de Tauri.
+Aceptar un destino válido en dragenter y dragover aunque todavía no se haya
+pintado el indicador. El puntero puede soltarse antes del siguiente dragover.
+En el grafo, un destino único ocupa la celda Rama/Tag. En filas con varias
+referencias, la suelta apunta a una etiqueta concreta. El resalte de arrastre
+se pinta en la etiqueta.
 
 En GitWorking, los separadores y los controles de plegado de referencias y
 detalles no cierran el diff ni cambian la selección. El panel de detalles plegado

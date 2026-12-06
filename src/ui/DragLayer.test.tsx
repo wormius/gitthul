@@ -80,8 +80,11 @@ describe('DragLayer', () => {
     expect(source()).not.toHaveAttribute('data-ghost');
     expect(target('main')).not.toHaveAttribute('data-drop');
 
-    fireEvent.dragOver(target('main'));
+    const data = transfer();
+    const accepted = !fireEvent.dragOver(target('main'), { dataTransfer: data });
 
+    expect(accepted).toBe(true);
+    expect(data.dropEffect).toBe('move');
     expect(source()).toHaveAttribute('data-ghost');
     expect(target('main')).toHaveAttribute('data-drop', 'valid');
   });
@@ -126,6 +129,22 @@ describe('DragLayer', () => {
     fireEvent.drop(target('main'));
 
     expect(onDrop).toHaveBeenCalledWith({ kind: 'branch', name: 'dev' });
+  });
+
+  it('acepta una suelta inmediata al entrar en otro destino válido', () => {
+    const onDrop = vi.fn();
+    const data = transfer();
+    renderLayer(onDrop);
+
+    const dragged = source();
+    fireEvent.dragStart(dragged, { dataTransfer: data });
+    fireEvent.dragOver(target('Worktrees'), { dataTransfer: data });
+    expect(fireEvent.dragEnter(target('main'), { dataTransfer: data })).toBe(false);
+    expect(data.dropEffect).toBe('move');
+    fireEvent.drop(target('main'), { dataTransfer: data });
+    fireEvent.dragEnd(dragged, { dataTransfer: data });
+
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith({ kind: 'branch', name: 'dev' });
   });
 
   it('no entrega nada al que no es destino', () => {

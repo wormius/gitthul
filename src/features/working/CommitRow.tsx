@@ -86,6 +86,7 @@ export function CommitRow({
     <DataGridCell columnKey="refs" className={styles.refsCell}>
       <RefLabelCluster
         items={labels}
+        connector={hasLabels && <RefConnector column={graph} row={index} />}
         wrap={(item, label) => (
           <ContextMenu items={labelMenu(item).items} label={labelMenu(item).label}>
             {label}
@@ -94,7 +95,6 @@ export function CommitRow({
         onReferenceDrop={onReferenceDrop}
         onReferenceActivate={onReferenceActivate}
       />
-      {hasLabels && <RefConnector column={graph} row={index} />}
     </DataGridCell>
   );
 

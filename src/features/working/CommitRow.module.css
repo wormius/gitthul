@@ -38,5 +38,5 @@
 /* El conector flexible termina en el borde exacto donde empieza el canvas. */
 .refsCell {
   gap: 0;
-  padding-right: 0;
+  padding-inline: 0;
 }
