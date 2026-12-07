@@ -23,6 +23,7 @@ import {
   type DataGridLayout,
 } from './dataGridUtils';
 import styles from './DataGrid.module.css';
+import { Dropdown } from './Dropdown';
 import type { MenuEntry } from './menuUtils';
 import { usePaneStorage } from './paneStorage';
 
@@ -38,6 +39,8 @@ interface DataGridProps {
   onHiddenChange?: (next: ReadonlySet<string>) => void;
   /** Con etiqueta, la cabecera ofrece por menú contextual qué columnas se ven. */
   columnsMenuLabel?: string;
+  /** Acceso visible al mismo menú, dentro de una columna que no se oculta. */
+  headerMenu?: { columnKey: string; label: string };
   /**
    * Rótulo del submenú que agrupa las columnas ocultables.
    *
@@ -97,6 +100,7 @@ export function DataGrid({
   hidden,
   onHiddenChange,
   columnsMenuLabel,
+  headerMenu,
   columnsGroupLabel,
   menuExtras,
   resetWidthsLabel,
@@ -484,6 +488,21 @@ export function DataGrid({
         >
           <span className={styles.headerLabel}>{column.header}</span>
 
+          {columnsMenuLabel && headerMenu?.columnKey === column.key && (
+            <div className={styles.headerMenu} title={headerMenu.label}>
+              <Dropdown
+                label={headerMenu.label}
+                menuLabel={columnsMenuLabel}
+                items={columnsMenu}
+                icon={<ColumnSettingsIcon />}
+                hideLabel
+                size="sm"
+                variant="ghost"
+                align="end"
+              />
+            </div>
+          )}
+
           {column.resizable !== false && (availableWidth === 0 || index < visible.length - 1) && (
             <ColumnResizer column={column} width={effectiveWidthOf(column.key)} onResize={resize} />
           )}
@@ -577,6 +596,16 @@ export function DataGrid({
         </div>
       </div>
     </DataGridContext>
+  );
+}
+
+function ColumnSettingsIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+      <path d="M2 4h3m4 0h5M2 12h5m4 0h3" strokeLinecap="round" />
+      <circle cx="7" cy="4" r="2" />
+      <circle cx="9" cy="12" r="2" />
+    </svg>
   );
 }
 

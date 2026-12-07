@@ -105,9 +105,22 @@
 }
 
 .headerLabel {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.headerMenu {
+  display: flex;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.headerMenu button {
+  width: min(var(--control-height-sm), calc(var(--row-height) - 2px));
+  height: min(var(--control-height-sm), calc(var(--row-height) - 2px));
+  outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
 /* El agarre se sale de la celda para quedar centrado sobre la línea de

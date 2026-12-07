@@ -619,6 +619,7 @@ export const en: Messages = {
   // CommitTable — F2.2, use case 2.
   'working.commitTable.label': 'Commits of {repo}',
   'working.commitTable.columnsMenu': 'Commit table columns',
+  'working.commitTable.configure': 'Configure graph',
   'working.commitTable.column.refs': 'Branch/Tag',
   'working.commitTable.column.graph': 'Graph',
   'working.commitTable.column.subject': 'Message',

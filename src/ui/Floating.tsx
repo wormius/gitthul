@@ -30,6 +30,8 @@ interface FloatingProps extends Omit<HTMLAttributes<HTMLDivElement>, 'style'> {
   matchAnchorWidth?: boolean;
   /** Se expone para que quien abre la capa pueda mirar dentro: foco, cierre, medidas. */
   panelRef?: RefObject<HTMLDivElement | null>;
+  /** Una sola vez, después de posicionar y mostrar la capa; ya puede recibir foco. */
+  onReady?: () => void;
   children: ReactNode;
 }
 
@@ -49,11 +51,13 @@ export function Floating({
   margin = 8,
   matchAnchorWidth = false,
   panelRef,
+  onReady,
   className,
   children,
   ...rest
 }: FloatingProps) {
   const ownRef = useRef<HTMLDivElement>(null);
+  const announcedReady = useRef(false);
   const [placement, setPlacement] = useState<Placement | null>(null);
 
   const reposition = useCallback(() => {
@@ -92,6 +96,12 @@ export function Floating({
   });
 
   useLayoutEffect(reposition, [reposition]);
+
+  useLayoutEffect(() => {
+    if (!placement || announcedReady.current) return;
+    announcedReady.current = true;
+    onReady?.();
+  }, [placement, onReady]);
 
   useEffect(() => {
     window.addEventListener('resize', reposition);

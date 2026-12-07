@@ -607,6 +607,81 @@ describe('DataGrid', () => {
     expect([...(onHiddenChange.mock.lastCall?.[0] ?? [])]).toEqual(['sha']);
   });
 
+  it('el botón de cabecera comparte columnas, opciones y restauración con el menú contextual', async () => {
+    const user = userEvent.setup();
+    const chooseNodes = vi.fn();
+    render(
+      <Grid
+        headerMenu={{ columnKey: 'graph', label: 'Configurar el grafo' }}
+        columnsGroupLabel="Columnas"
+        menuExtras={[
+          {
+            kind: 'submenu',
+            key: 'nodes',
+            label: 'Nodos',
+            items: [{ key: 'circles', label: 'Círculos', onSelect: chooseNodes }],
+          },
+        ]}
+        resetWidthsLabel="Restaurar anchos"
+      />,
+    );
+    const trigger = screen.getByRole('button', { name: 'Configurar el grafo' });
+    expect(screen.getByRole('columnheader', { name: /Grafo/ })).toContainElement(trigger);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(3);
+
+    await user.click(trigger);
+    expect(screen.getByRole('menuitem', { name: 'Columnas' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Restaurar anchos' })).toBeInTheDocument();
+    await user.hover(screen.getByRole('menuitem', { name: 'Nodos' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Círculos' }));
+    expect(chooseNodes).toHaveBeenCalledOnce();
+    expect(trigger).toHaveFocus();
+
+    const resizer = screen.getByRole('separator', { name: 'Ancho de la columna del grafo' });
+    fireEvent.keyDown(resizer, { key: 'ArrowRight' });
+    expect(resizer).toHaveAttribute('aria-valuenow', '128');
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitem', { name: 'Restaurar anchos' }));
+    expect(resizer).toHaveAttribute('aria-valuenow', '120');
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    await user.hover(screen.getByRole('menuitem', { name: 'Columnas' }));
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Grafo' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Mensaje' }));
+    expect(screen.queryByRole('columnheader', { name: /Mensaje/ })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    fireEvent.contextMenu(screen.getByRole('columnheader', { name: /SHA/ }));
+    expect(screen.getByRole('menuitem', { name: 'Nodos' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Restaurar anchos' })).toBeInTheDocument();
+    await user.hover(screen.getByRole('menuitem', { name: 'Columnas' }));
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Mensaje' })).not.toBeChecked();
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Mensaje' }));
+    expect(screen.getByRole('columnheader', { name: /Mensaje/ })).toBeInTheDocument();
+  });
+
+  it('abre la configuración de cabecera por teclado y devuelve el foco al cerrarla', async () => {
+    const user = userEvent.setup();
+    render(<Grid headerMenu={{ columnKey: 'graph', label: 'Configurar el grafo' }} />);
+    const trigger = screen.getByRole('button', { name: 'Configurar el grafo' });
+    trigger.focus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Mensaje' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
+
+  it('no añade un botón de configuración a las tablas que no lo solicitan', () => {
+    render(<Grid />);
+    expect(screen.queryByRole('button', { name: 'Configurar el grafo' })).not.toBeInTheDocument();
+    expect(grid().querySelector('button[aria-haspopup="menu"]')).toBeNull();
+  });
+
   it('desplaza todas las filas del grafo y señala sólo los lados con contenido oculto', () => {
     const onColumnScrollChange = vi.fn();
     render(<Grid onColumnScrollChange={onColumnScrollChange} />);

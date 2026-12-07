@@ -629,6 +629,7 @@ export const esES: Messages = {
   // CommitTable — F2.2, CU-2.
   'working.commitTable.label': 'Commits de {repo}',
   'working.commitTable.columnsMenu': 'Columnas de la tabla de commits',
+  'working.commitTable.configure': 'Configurar el grafo',
   'working.commitTable.column.refs': 'Rama/Tag',
   'working.commitTable.column.graph': 'Grafo',
   'working.commitTable.column.subject': 'Mensaje',
