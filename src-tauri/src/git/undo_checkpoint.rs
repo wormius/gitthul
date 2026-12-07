@@ -4111,10 +4111,56 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn cherry_pick_preview_scopes_committed_renames_and_deletions_but_not_conflict_aliases() {
+        const CHILD_ENV: &str = "GITTHUL_TEST_CHERRY_PICK_PREVIEW_CONFIG";
+        const TEST_NAME: &str = "git::undo_checkpoint::tests::cherry_pick_preview_scopes_committed_renames_and_deletions_but_not_conflict_aliases";
+        let configured_filter = match std::env::var(CHILD_ENV).as_deref() {
+            Ok("plain") => false,
+            Ok("filter") => true,
+            _ => {
+                // CI can configure Git LFS globally. Exercise both policies in
+                // isolated children without changing this multithreaded process.
+                for (mode, settings) in [
+                    ("plain", ""),
+                    ("filter", "[filter \"fixture\"]\n\tclean = cat\n"),
+                ] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let global = directory.path().join("gitconfig");
+                    fs::write(&global, settings).unwrap();
+                    let mut child = crate::process::command(std::env::current_exe().unwrap());
+                    for (name, _) in std::env::vars_os()
+                        .filter(|(name, _)| name.to_string_lossy().starts_with("GIT_CONFIG"))
+                    {
+                        child.env_remove(name);
+                    }
+                    let output = child
+                        .args(["--exact", TEST_NAME, "--nocapture"])
+                        .env(CHILD_ENV, mode)
+                        .env("GIT_CONFIG_NOSYSTEM", "1")
+                        .env("GIT_CONFIG_GLOBAL", &global)
+                        .env("GIT_ATTR_NOSYSTEM", "1")
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success(), "{mode}: {output:?}");
+                    assert!(
+                        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                        "{mode}: {output:?}"
+                    );
+                }
+                return;
+            }
+        };
         for scenario in ["rename", "delete", "directory"] {
             let dir = repo();
             let p = dir.path();
             git(p, &["config", "core.ignorecase", "false"]);
+            assert!(
+                cherry_pick_config(p).unwrap()
+                    == if configured_filter {
+                        CherryPickConfig::CheckAttributes
+                    } else {
+                        CherryPickConfig::Plain
+                    }
+            );
             let base = text(p, &["rev-parse", "HEAD"]).trim().to_owned();
             git(p, &["switch", "-qc", "topic"]);
             fs::write(p.join("a"), "incoming edit\n").unwrap();
@@ -4153,16 +4199,24 @@ mod tests {
                     .unwrap();
             if supports_base && scenario == "rename" {
                 assert_eq!(preview.unwrap(), BTreeSet::from(["renamed".to_owned()]));
-                assert_eq!(
-                    before.scope.as_ref().unwrap(),
-                    &BTreeSet::from(["a".into(), "renamed".into()])
-                );
+                if configured_filter {
+                    assert!(before.scope.is_none());
+                } else {
+                    assert_eq!(
+                        before.scope.as_ref().unwrap(),
+                        &BTreeSet::from(["a".into(), "renamed".into()])
+                    );
+                }
             } else if supports_base && scenario == "delete" {
                 assert_eq!(preview.unwrap(), BTreeSet::from(["a".to_owned()]));
-                assert_eq!(
-                    before.scope.as_ref().unwrap(),
-                    &BTreeSet::from(["a".into()])
-                );
+                if configured_filter {
+                    assert!(before.scope.is_none());
+                } else {
+                    assert_eq!(
+                        before.scope.as_ref().unwrap(),
+                        &BTreeSet::from(["a".into()])
+                    );
+                }
             } else {
                 assert!(preview.is_none());
                 assert!(before.scope.is_none());
