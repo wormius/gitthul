@@ -4749,10 +4749,27 @@ mod checkout_tests {
 
     use super::{checkout_with_checkpoint, ref_write, stash, undo};
 
+    // The EOL-only fixture remains dirty after stash on Linux. CI Windows and
+    // macOS Intel left it clean despite preserving the exact mixed-EOL blob.
+    // The hook fixture below exercises the same guard and rollback everywhere.
+    #[cfg(target_os = "linux")]
     #[test]
     fn remote_checkout_with_incomplete_autostash_restores_the_original_state() {
+        assert_incomplete_autostash_restoration(false);
+    }
+
+    #[test]
+    fn remote_checkout_with_incomplete_autostash_from_index_hook_restores_the_original_state() {
+        assert_incomplete_autostash_restoration(true);
+    }
+
+    fn assert_incomplete_autostash_restoration(index_hook: bool) {
         const CHILD_ENV: &str = "GITTHUL_TEST_CHECKOUT_AUTOSTASH_ATTRIBUTES";
-        const TEST_NAME: &str = "git::checkout_tests::remote_checkout_with_incomplete_autostash_restores_the_original_state";
+        let test_name = if index_hook {
+            "git::checkout_tests::remote_checkout_with_incomplete_autostash_from_index_hook_restores_the_original_state"
+        } else {
+            "git::checkout_tests::remote_checkout_with_incomplete_autostash_restores_the_original_state"
+        };
         let Some(isolated_attributes) = std::env::var_os(CHILD_ENV) else {
             // Global and system attributes can normalize the legacy blob even
             // with core.autocrlf=false. Isolate this fixture without changing
@@ -4769,7 +4786,7 @@ mod checkout_tests {
                 child.env_remove(name);
             }
             let output = child
-                .args(["--exact", TEST_NAME, "--nocapture"])
+                .args(["--exact", test_name, "--nocapture"])
                 .env(CHILD_ENV, &attributes)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", &global)
@@ -4817,30 +4834,77 @@ mod checkout_tests {
         git(&["remote", "add", "origin", "../origin.git"]);
         let legacy = path.join("legacy.txt");
         let wip = path.join("wip.md");
-        let attributes = path.join(".gitattributes");
-        fs::write(&legacy, b"legacy\r\nmixed\n").unwrap();
+        let legacy_bytes: &[u8] = if index_hook {
+            b"legacy\nbase\n"
+        } else {
+            b"legacy\r\nmixed\n"
+        };
+        let remote_bytes: &[u8] = if index_hook {
+            b"remote\nchange\n"
+        } else {
+            b"remote\r\nchange\n"
+        };
+        let untracked = path.join(if index_hook {
+            "untracked.md"
+        } else {
+            ".gitattributes"
+        });
+        let untracked_bytes: &[u8] = if index_hook {
+            b"untouched untracked\n"
+        } else {
+            b"*.txt text eol=crlf\n"
+        };
+        fs::write(&legacy, legacy_bytes).unwrap();
         fs::write(&wip, b"base\n").unwrap();
         git(&["add", "--", "legacy.txt", "wip.md"]);
         git(&["commit", "-qm", "base"]);
-        assert_eq!(
-            git(&["show", "HEAD:legacy.txt"]).as_bytes(),
-            b"legacy\r\nmixed\n"
-        );
+        assert_eq!(git(&["show", "HEAD:legacy.txt"]).as_bytes(), legacy_bytes);
         git(&["branch", "topic"]);
         git(&["switch", "-qc", "incoming"]);
-        fs::write(&legacy, b"remote\r\nchange\n").unwrap();
+        fs::write(&legacy, remote_bytes).unwrap();
         git(&["commit", "-qam", "remote change"]);
         git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
         git(&["switch", "-q", "main"]);
-        assert_eq!(fs::read(&legacy).unwrap(), b"legacy\r\nmixed\n");
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
         fs::write(&wip, b"previous stash\n").unwrap();
         git(&["stash", "push", "-qm", "previous stash"]);
+        let previous_stash = git(&["rev-parse", "refs/stash"]);
         fs::write(&wip, b"staged\n").unwrap();
         git(&["add", "--", "wip.md"]);
         fs::write(&wip, b"unstaged\n").unwrap();
-        // Git's tracked-only stash leaves this untracked rule in effect. It
-        // makes the legacy blob dirty again even after a successful stash.
-        fs::write(&attributes, b"*.txt text eol=crlf\n").unwrap();
+        // On Linux the untracked EOL rule leaves the legacy file dirty. The
+        // portable fixture instead rewrites only WIP saved by the new stash.
+        fs::write(&untracked, untracked_bytes).unwrap();
+        let hook_observed = path.join(".git/gitthul-fixture-hook-observed");
+        if index_hook {
+            git(&["config", "core.hooksPath", ".git/hooks"]);
+            fs::create_dir_all(path.join(".git/hooks")).unwrap();
+            fs::write(
+                path.join(".git/gitthul-fixture-stash-before"),
+                previous_stash.as_bytes(),
+            )
+            .unwrap();
+            let hook = path.join(".git/hooks/post-index-change");
+            // Inert during the initial checkpoint. After refs/stash changes,
+            // the stash reset's index write leaves real tracked work behind.
+            fs::write(
+                &hook,
+                br#"#!/bin/sh
+previous=$(cat .git/gitthul-fixture-stash-before) || exit 1
+current=$(git rev-parse --verify refs/stash 2>/dev/null) || exit 1
+if test "$current" != "$previous"; then
+    printf 'unstaged\n' > wip.md || exit 1
+    printf '%s\n' "$current" > .git/gitthul-fixture-hook-observed || exit 1
+fi
+"#,
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
 
         let head = git(&["rev-parse", "HEAD"]);
         let local_tip = git(&["rev-parse", "refs/heads/topic"]);
@@ -4848,6 +4912,7 @@ mod checkout_tests {
         let index = git(&["ls-files", "--stage", "-z"]);
         let wip_status = git(&["status", "--porcelain=v2", "-z"]);
         let stash_list = git(&["stash", "list", "--format=%H%x00%gs"]);
+        assert!(!hook_observed.exists());
         let target = ref_write::RefTarget::RemoteBranch {
             name: "origin/topic".to_owned(),
             remote: "origin".to_owned(),
@@ -4866,6 +4931,18 @@ mod checkout_tests {
             error,
             ref_write::WriteRefError::AutoStashBlocked { .. }
         ));
+        if index_hook {
+            let ref_write::WriteRefError::AutoStashBlocked { stash: Some(oid) } = &error else {
+                panic!("The blocked hook fixture must identify its newly created stash");
+            };
+            assert_ne!(oid, previous_stash.trim());
+            assert_eq!(
+                fs::read(&hook_observed).unwrap(),
+                format!("{oid}\n").as_bytes()
+            );
+            assert_eq!(git(&["show", &format!("{oid}^2:wip.md")]), "staged\n");
+            assert_eq!(git(&["show", &format!("{oid}:wip.md")]), "unstaged\n");
+        }
 
         assert_eq!(git(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
         assert_eq!(git(&["rev-parse", "HEAD"]), head);
@@ -4874,9 +4951,9 @@ mod checkout_tests {
         assert_eq!(git(&["ls-files", "--stage", "-z"]), index);
         assert_eq!(git(&["status", "--porcelain=v2", "-z"]), wip_status);
         assert_eq!(git(&["stash", "list", "--format=%H%x00%gs"]), stash_list);
-        assert_eq!(fs::read(legacy).unwrap(), b"legacy\r\nmixed\n");
+        assert_eq!(fs::read(legacy).unwrap(), legacy_bytes);
         assert_eq!(fs::read(wip).unwrap(), b"unstaged\n");
-        assert_eq!(fs::read(attributes).unwrap(), b"*.txt text eol=crlf\n");
+        assert_eq!(fs::read(untracked).unwrap(), untracked_bytes);
         assert_eq!(stash::recovery_kind(path), None);
     }
 }
