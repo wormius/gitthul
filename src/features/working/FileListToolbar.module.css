@@ -10,18 +10,29 @@
 
 .primary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
 
 .filter {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 6rem;
+  min-width: min(100%, 6rem);
+}
+
+/* Los iconos conservan su tamaño y pasan juntos a otra fila si no caben. */
+.viewControls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
 }
 
 .treeActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
