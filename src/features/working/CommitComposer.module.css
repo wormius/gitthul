@@ -25,6 +25,11 @@
   min-width: 0;
 }
 
+.profileSelector,
+.profileSelector > button {
+  width: 100%;
+}
+
 .title {
   font-size: var(--text-xs);
   font-weight: var(--font-weight-medium);
