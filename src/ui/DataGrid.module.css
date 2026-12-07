@@ -111,15 +111,40 @@
   white-space: nowrap;
 }
 
+.withHeaderMenu {
+  --header-menu-button-size: min(var(--control-height-sm), calc(var(--row-height) - 2px));
+  --header-menu-width: calc(var(--header-menu-button-size) + 2 * var(--space-1));
+  --header-menu-inset: max(0px, calc(var(--header-menu-width) - var(--table-scrollbar-width, 0px)));
+  position: relative;
+}
+
+/* Solo se recorta la pintura: medir o estrechar la cabecera desalinearía sus
+   columnas con las filas y cambiaría el límite del scroll horizontal. */
+.withHeaderMenu .header {
+  clip-path: inset(0 var(--header-menu-inset) 0 0);
+}
+
+.headerMenuInset .headerCell:last-child {
+  padding-inline-end: calc(var(--space-3) + var(--header-menu-inset));
+}
+
 .headerMenu {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  z-index: var(--z-raised);
   display: flex;
-  flex: none;
-  margin-inline-start: auto;
+  align-items: center;
+  justify-content: center;
+  width: var(--header-menu-width);
+  height: var(--row-height);
+  background: var(--surface-header);
+  border-bottom: var(--border-width) solid var(--border-hairline);
 }
 
 .headerMenu button {
-  width: min(var(--control-height-sm), calc(var(--row-height) - 2px));
-  height: min(var(--control-height-sm), calc(var(--row-height) - 2px));
+  width: var(--header-menu-button-size);
+  height: var(--header-menu-button-size);
   outline-offset: calc(-1 * var(--focus-ring-width));
 }
 

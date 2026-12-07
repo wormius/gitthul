@@ -39,8 +39,8 @@ interface DataGridProps {
   onHiddenChange?: (next: ReadonlySet<string>) => void;
   /** Con etiqueta, la cabecera ofrece por menú contextual qué columnas se ven. */
   columnsMenuLabel?: string;
-  /** Acceso visible al mismo menú, dentro de una columna que no se oculta. */
-  headerMenu?: { columnKey: string; label: string };
+  /** Acceso fijo al mismo menú, en el extremo derecho de la cabecera. */
+  headerMenu?: { label: string };
   /**
    * Rótulo del submenú que agrupa las columnas ocultables.
    *
@@ -471,7 +471,14 @@ export function DataGrid({
   const header = (
     <div
       ref={headerRef}
-      className={styles.header}
+      className={[
+        styles.header,
+        headerMenu && columnsMenuLabel && tableWidth >= availableWidth - 1
+          ? styles.headerMenuInset
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       role="row"
       aria-rowindex={1}
       style={{ gridTemplateColumns: layout.template }}
@@ -488,21 +495,6 @@ export function DataGrid({
         >
           <span className={styles.headerLabel}>{column.header}</span>
 
-          {columnsMenuLabel && headerMenu?.columnKey === column.key && (
-            <div className={styles.headerMenu} title={headerMenu.label}>
-              <Dropdown
-                label={headerMenu.label}
-                menuLabel={columnsMenuLabel}
-                items={columnsMenu}
-                icon={<ColumnSettingsIcon />}
-                hideLabel
-                size="sm"
-                variant="ghost"
-                align="end"
-              />
-            </div>
-          )}
-
           {column.resizable !== false && (availableWidth === 0 || index < visible.length - 1) && (
             <ColumnResizer column={column} width={effectiveWidthOf(column.key)} onResize={resize} />
           )}
@@ -518,6 +510,7 @@ export function DataGrid({
           styles.grid,
           scrollable ? styles.columnScrollable : '',
           preserveMinimumWidths ? styles.minimumWidths : '',
+          headerMenu && columnsMenuLabel ? styles.withHeaderMenu : '',
           className,
         ]
           .filter(Boolean)
@@ -533,6 +526,20 @@ export function DataGrid({
         }
         data-table-overflow={tableOverflows ? '' : undefined}
       >
+        {columnsMenuLabel && headerMenu && (
+          <div className={styles.headerMenu} title={headerMenu.label}>
+            <Dropdown
+              label={headerMenu.label}
+              menuLabel={columnsMenuLabel}
+              items={columnsMenu}
+              icon={<ColumnSettingsIcon />}
+              hideLabel
+              size="sm"
+              variant="ghost"
+              align="end"
+            />
+          </div>
+        )}
         <div
           role="grid"
           aria-label={label}

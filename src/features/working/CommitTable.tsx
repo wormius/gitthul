@@ -272,14 +272,9 @@ export function CommitTable({
       if (!label.isConnected) return;
       const cell = label.closest('[role="columnheader"]') ?? label.parentElement;
       const style = cell ? getComputedStyle(cell) : null;
-      const menuButton = cell?.querySelector('button[aria-haspopup="menu"]');
-      const menuWidth = menuButton
-        ? menuButton.getBoundingClientRect().width + parseFloat(style?.columnGap || '0')
-        : 0;
       setGraphMinimum(
         Math.ceil(
           label.getBoundingClientRect().width +
-            menuWidth +
             parseFloat(style?.paddingLeft || '0') +
             parseFloat(style?.paddingRight || '0') +
             1,
@@ -602,7 +597,7 @@ export function CommitTable({
         storageId="working.commits"
         preserveMinimumWidths
         columnsMenuLabel={t('working.commitTable.columnsMenu')}
-        headerMenu={{ columnKey: 'graph', label: t('working.commitTable.configure') }}
+        headerMenu={{ label: t('working.commitTable.configure') }}
         columnsGroupLabel={t('working.menu.header.columns')}
         menuExtras={headerExtras}
         resetWidthsLabel={t('working.menu.header.resetWidths')}

@@ -612,7 +612,7 @@ describe('DataGrid', () => {
     const chooseNodes = vi.fn();
     render(
       <Grid
-        headerMenu={{ columnKey: 'graph', label: 'Configurar el grafo' }}
+        headerMenu={{ label: 'Configurar el grafo' }}
         columnsGroupLabel="Columnas"
         menuExtras={[
           {
@@ -626,7 +626,8 @@ describe('DataGrid', () => {
       />,
     );
     const trigger = screen.getByRole('button', { name: 'Configurar el grafo' });
-    expect(screen.getByRole('columnheader', { name: /Grafo/ })).toContainElement(trigger);
+    expect(trigger.closest('[role="columnheader"]')).toBeNull();
+    expect(grid()).not.toContainElement(trigger);
     expect(screen.getAllByRole('columnheader')).toHaveLength(3);
 
     await user.click(trigger);
@@ -663,7 +664,7 @@ describe('DataGrid', () => {
 
   it('abre la configuración de cabecera por teclado y devuelve el foco al cerrarla', async () => {
     const user = userEvent.setup();
-    render(<Grid headerMenu={{ columnKey: 'graph', label: 'Configurar el grafo' }} />);
+    render(<Grid headerMenu={{ label: 'Configurar el grafo' }} />);
     const trigger = screen.getByRole('button', { name: 'Configurar el grafo' });
     trigger.focus();
 
@@ -680,6 +681,31 @@ describe('DataGrid', () => {
     render(<Grid />);
     expect(screen.queryByRole('button', { name: 'Configurar el grafo' })).not.toBeInTheDocument();
     expect(grid().querySelector('button[aria-haspopup="menu"]')).toBeNull();
+  });
+
+  it('conserva el acceso a las opciones aunque se oculten la última columna y Mensaje', async () => {
+    const user = userEvent.setup();
+    render(<Grid headerMenu={{ label: 'Configurar el grafo' }} />);
+    const trigger = screen.getByRole('button', { name: 'Configurar el grafo' });
+
+    for (const name of ['SHA', 'Mensaje']) {
+      await user.click(trigger);
+      await user.click(screen.getByRole('menuitemcheckbox', { name }));
+      expect(
+        screen.queryByRole('columnheader', { name: new RegExp(name) }),
+      ).not.toBeInTheDocument();
+      expect(trigger).toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    }
+    expect(screen.getAllByRole('columnheader')).toHaveLength(1);
+    expect(grid()).toHaveAttribute('aria-colcount', '1');
+
+    await user.click(trigger);
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Mensaje' })).not.toBeChecked();
+    expect(screen.getByRole('menuitemcheckbox', { name: 'SHA' })).not.toBeChecked();
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'SHA' }));
+    expect(screen.getByRole('columnheader', { name: /SHA/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Configurar el grafo' })).toBe(trigger);
   });
 
   it('desplaza todas las filas del grafo y señala sólo los lados con contenido oculto', () => {
