@@ -1,6 +1,6 @@
 //! Contenido, árbol e historial de archivos reales.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Output;
@@ -27,6 +27,25 @@ pub struct FileContents {
 pub struct TreeEntry {
     path: String,
     kind: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileHistoryEntry {
+    commit: history::Commit,
+    path: String,
+    kind: FileHistoryKind,
+    parent_connections: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_from: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FileHistoryKind {
+    Change,
+    Merge,
+    Fork,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +200,7 @@ pub fn read_tree(repository: &Path, at: Option<&str>) -> Result<Vec<TreeEntry>, 
     let mut directories = BTreeSet::new();
     let mut files = BTreeSet::new();
     for bytes in nul_fields(&output.stdout) {
-        let path = strict_path(bytes)?;
+        let path = strict_path(bytes)?.to_owned();
         files.insert(path.clone());
         let mut current = Path::new(&path).parent();
         while let Some(parent) = current {
@@ -211,33 +230,370 @@ pub fn read_tree(repository: &Path, at: Option<&str>) -> Result<Vec<TreeEntry>, 
         .collect())
 }
 
-pub fn read_history(repository: &Path, path: &str) -> Result<Vec<history::Commit>, ReadFileError> {
+pub fn read_history(repository: &Path, path: &str) -> Result<Vec<FileHistoryEntry>, ReadFileError> {
     diff::validate_path(path).map_err(|_| ReadFileError::PathNotFound)?;
     let repo = gix::open(repository).map_err(|error| {
         ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.openRepository", &error))
     })?;
-    if repo
-        .head()
-        .map_err(|error| {
-            ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.readHead", &error))
-        })?
-        .is_unborn()
-    {
+    let head = repo.head().map_err(|error| {
+        ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.readHead", &error))
+    })?;
+    if head.is_unborn() {
+        return Ok(Vec::new());
+    }
+    let head = head.id().ok_or(ReadFileError::MalformedOutput)?.to_string();
+    let log = |extra: &[&str]| {
+        let mut args = vec![
+            "log",
+            "--follow",
+            "--no-show-signature",
+            "--no-notes",
+            "--name-status",
+            "--format=%x00%H",
+            "-z",
+        ];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&[&head, "--", path]);
+        git(repository, &args)
+    };
+    let output = log(&[])?;
+    let mut changed_paths = read_history_paths(&output.stdout)?;
+    // A rename at the integration can make --follow switch to the old name
+    // before it visits the commit that renamed the file on the incoming side.
+    // Read merge diffs separately and preserve the original path history.
+    // Filtering Git's walk with --merges would stop it from following earlier
+    // path names across ordinary rename commits.
+    let merges = log(&["--diff-merges=first-parent"])?;
+    let mut merge_paths = read_history_paths(&merges.stdout)?;
+    if changed_paths.is_empty() && merge_paths.is_empty() {
         return Ok(Vec::new());
     }
     let output = git(
         repository,
-        &["log", "--follow", "--format=%H%x00", "-z", "--", path],
+        &["rev-list", "--topo-order", "--parents", &head],
     )?;
-    nul_fields(&output.stdout)
-        .into_iter()
-        .map(|sha| {
-            let id = gix::ObjectId::from_hex(sha).map_err(|error| {
-                ReadFileError::Diagnostic(Diagnostic::new("fileHistory.parseCommitId", error))
-            })?;
-            history::read_commit(&repo, id).map_err(map_history_error)
+    let (nodes, indices) = read_history_dag(&output.stdout)?;
+    for node in nodes.iter().filter(|node| node.parents.len() > 1) {
+        if let Some(change) = merge_paths.remove(&node.id) {
+            changed_paths.entry(node.id).or_insert(change);
+        }
+    }
+    let projection = project_history(&nodes, &changed_paths, path);
+    nodes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, node)| projection.kinds[index].map(|kind| (index, node, kind)))
+        .map(|(index, node, kind)| {
+            let commit = history::read_commit(&repo, node.id).map_err(map_history_error)?;
+            let path = projection.paths[index].unwrap_or(path);
+            let merged_from = if kind == FileHistoryKind::Change {
+                matching_incoming_parent(&repo, &nodes, node, path)?
+            } else {
+                None
+            };
+            // Git may leave parents beyond a shallow boundary out of rev-list.
+            // Keep one slot per actual commit parent, in the actual order.
+            let parent_connections = commit
+                .parents
+                .iter()
+                .map(|parent| {
+                    let parent = parse_history_id(parent.as_bytes())?;
+                    Ok(indices
+                        .get(&parent)
+                        .and_then(|&index| projection.nearest[index])
+                        .map(|index| nodes[index].id.to_string())
+                        .into_iter()
+                        .collect())
+                })
+                .collect::<Result<_, ReadFileError>>()?;
+            Ok(FileHistoryEntry {
+                commit,
+                path: path.to_owned(),
+                kind,
+                parent_connections,
+                merged_from,
+            })
         })
         .collect()
+}
+
+struct HistoryPath<'a> {
+    path: &'a str,
+    previous: Option<&'a str>,
+}
+
+fn parse_history_id(id: &[u8]) -> Result<gix::ObjectId, ReadFileError> {
+    gix::ObjectId::from_hex(id).map_err(|error| {
+        ReadFileError::Diagnostic(Diagnostic::new("fileHistory.parseCommitId", error))
+    })
+}
+
+fn read_history_paths(
+    bytes: &[u8],
+) -> Result<HashMap<gix::ObjectId, HistoryPath<'_>>, ReadFileError> {
+    let mut fields = bytes.split(|&byte| byte == 0).peekable();
+    let mut paths = HashMap::new();
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            continue;
+        }
+        let commit = parse_history_id(field)?;
+        while let Some(&status) = fields.peek().filter(|field| !field.is_empty()) {
+            fields.next();
+            let status = status.strip_prefix(b"\n").unwrap_or(status);
+            let from = fields.next().ok_or(ReadFileError::MalformedOutput)?;
+            let from = strict_path(from)?;
+            let (path, previous) = match status.first() {
+                Some(b'R' | b'C') => {
+                    let to = fields.next().ok_or(ReadFileError::MalformedOutput)?;
+                    let previous = (status.first() == Some(&b'R')).then_some(from);
+                    (strict_path(to)?, previous)
+                }
+                Some(b'A' | b'D' | b'M' | b'T' | b'U' | b'X' | b'B') => (from, None),
+                _ => return Err(ReadFileError::MalformedOutput),
+            };
+            paths.insert(commit, HistoryPath { path, previous });
+        }
+    }
+    Ok(paths)
+}
+
+struct HistoryNode {
+    id: gix::ObjectId,
+    parents: Vec<usize>,
+}
+
+fn matching_incoming_parent(
+    repo: &gix::Repository,
+    nodes: &[HistoryNode],
+    node: &HistoryNode,
+    path: &str,
+) -> Result<Option<String>, ReadFileError> {
+    // The pinned walk omits parent slots at a shallow boundary. Without the
+    // receiving tree we cannot tell whether the file was adopted here.
+    if node.parents.len() < 2 {
+        return Ok(None);
+    }
+    let Some(result) = file_identity_at(repo, node.id, path)? else {
+        return Ok(None);
+    };
+    let first = nodes[node.parents[0]].id;
+    // Compare the exact destination path. A parent with the same object under
+    // a different name does not already contain the result of this rename.
+    if file_identity_at(repo, first, path)? == Some(result) {
+        return Ok(None);
+    }
+    for &parent in &node.parents[1..] {
+        let candidate = nodes[parent].id;
+        if file_identity_at(repo, candidate, path)? == Some(result) {
+            return Ok(Some(candidate.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn file_identity_at(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+    path: &str,
+) -> Result<Option<(gix::ObjectId, u16)>, ReadFileError> {
+    let commit = repo.find_commit(id).map_err(|error| {
+        ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.findMergeCommit", &error))
+    })?;
+    let tree = commit.tree().map_err(|error| {
+        ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.readMergeTree", &error))
+    })?;
+    let entry = tree
+        .lookup_entry(path.split('/').map(str::as_bytes))
+        .map_err(|error| {
+            ReadFileError::Diagnostic(Diagnostic::cause("fileHistory.findMergePath", &error))
+        })?;
+    Ok(entry
+        .filter(|entry| !entry.mode().is_tree())
+        .map(|entry| (entry.object_id(), entry.mode().value())))
+}
+
+type HistoryIndices = HashMap<gix::ObjectId, usize>;
+
+fn read_history_dag(bytes: &[u8]) -> Result<(Vec<HistoryNode>, HistoryIndices), ReadFileError> {
+    let mut nodes = Vec::new();
+    let mut indices = HashMap::new();
+    for line in bytes
+        .rsplit(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = line.split(|&byte| byte == b' ');
+        let id = parse_history_id(fields.next().ok_or(ReadFileError::MalformedOutput)?)?;
+        let parents = fields
+            .map(|parent| {
+                let parent = parse_history_id(parent)?;
+                indices
+                    .get(&parent)
+                    .copied()
+                    .ok_or(ReadFileError::MalformedOutput)
+            })
+            .collect::<Result<_, _>>()?;
+        indices.insert(id, nodes.len());
+        nodes.push(HistoryNode { id, parents });
+    }
+    Ok((nodes, indices))
+}
+
+struct HistoryProjection<'a> {
+    kinds: Vec<Option<FileHistoryKind>>,
+    nearest: Vec<Option<usize>>,
+    paths: Vec<Option<&'a str>>,
+}
+
+fn project_history<'a>(
+    nodes: &[HistoryNode],
+    changed: &HashMap<gix::ObjectId, HistoryPath<'a>>,
+    path: &'a str,
+) -> HistoryProjection<'a> {
+    let mut kinds = vec![None; nodes.len()];
+    let mut nearest = vec![None; nodes.len()];
+    let mut paths = vec![None; nodes.len()];
+    let mut continuation = vec![None; nodes.len()];
+    let mut connections = HashMap::new();
+    let mut ancestry = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let anchors = node.parents.iter().filter_map(|&parent| nearest[parent]);
+        let first = node.parents.first().and_then(|&parent| nearest[parent]);
+        let changed_path = changed.get(&node.id);
+        if let Some(changed_path) = changed_path {
+            paths[index] = Some(changed_path.path);
+        }
+        kinds[index] = if changed_path.is_some() {
+            Some(FileHistoryKind::Change)
+        } else if node
+            .parents
+            .iter()
+            .skip(1)
+            .filter_map(|&parent| nearest[parent])
+            .any(|incoming| {
+                first.is_none_or(|base| {
+                    incoming != base
+                        && adds_file_changes(incoming, base, &kinds, &connections, &mut ancestry)
+                })
+            })
+        {
+            Some(FileHistoryKind::Merge)
+        } else {
+            None
+        };
+        if kinds[index].is_some() {
+            connections.insert(index, anchors.collect::<Vec<_>>());
+            nearest[index] = Some(index);
+        } else if first.is_some() {
+            // An omitted merge introduces no file history beyond its first parent.
+            continuation[index] = node.parents.first().copied();
+            nearest[index] = first;
+        }
+    }
+
+    // Walk back along the projected history from HEAD. Seed all changes as
+    // well: structural rows are useful only where they connect this history.
+    let mut children = vec![0u8; nodes.len()];
+    for (index, node) in nodes.iter().enumerate().rev() {
+        if children[index] == 0
+            && index + 1 != nodes.len()
+            && kinds[index] != Some(FileHistoryKind::Change)
+        {
+            kinds[index] = None;
+            continue;
+        }
+        let child_path = paths[index].unwrap_or(path);
+        let previous_path = changed.get(&node.id).and_then(|change| change.previous);
+        if kinds[index].is_some() {
+            for (slot, &parent) in node.parents.iter().enumerate() {
+                children[parent] = children[parent].saturating_add(1);
+                let parent_path = if slot == 0 {
+                    previous_path.unwrap_or(child_path)
+                } else {
+                    child_path
+                };
+                paths[parent].get_or_insert(parent_path);
+            }
+        } else {
+            // Independent additions can meet before this path existed. Keep
+            // the shared junction without walking absent-file prehistory.
+            if children[index] > 1 {
+                kinds[index] = Some(FileHistoryKind::Fork);
+            }
+            if let Some(parent) = continuation[index] {
+                children[parent] = children[parent].saturating_add(1);
+                paths[parent].get_or_insert(child_path);
+            }
+        }
+    }
+
+    for index in 0..nodes.len() {
+        nearest[index] = if kinds[index].is_some() {
+            Some(index)
+        } else {
+            continuation[index].and_then(|parent| nearest[parent])
+        };
+    }
+    HistoryProjection {
+        kinds,
+        nearest,
+        paths,
+    }
+}
+
+/// A distinct integration can reach exactly the file changes already in the
+/// receiving history. Compare the underlying changes, not the connector IDs.
+fn adds_file_changes(
+    incoming: usize,
+    base: usize,
+    kinds: &[Option<FileHistoryKind>],
+    connections: &HashMap<usize, Vec<usize>>,
+    ancestry: &mut HashMap<(usize, usize), bool>,
+) -> bool {
+    let mut pending = vec![incoming];
+    let mut visited = HashSet::new();
+    while let Some(next) = pending.pop() {
+        if !visited.insert(next) || projected_ancestor(next, base, connections, ancestry) {
+            continue;
+        }
+        if kinds[next] == Some(FileHistoryKind::Change) {
+            return true;
+        }
+        pending.extend(connections[&next].iter().copied());
+    }
+    false
+}
+
+fn projected_ancestor(
+    ancestor: usize,
+    descendant: usize,
+    connections: &HashMap<usize, Vec<usize>>,
+    cache: &mut HashMap<(usize, usize), bool>,
+) -> bool {
+    if ancestor == descendant {
+        return true;
+    }
+    if ancestor > descendant {
+        return false;
+    }
+    if let Some(&result) = cache.get(&(ancestor, descendant)) {
+        return result;
+    }
+    let mut pending = vec![descendant];
+    let mut visited = HashSet::new();
+    let mut found = false;
+    while let Some(next) = pending.pop() {
+        if next == ancestor || cache.get(&(ancestor, next)) == Some(&true) {
+            found = true;
+            break;
+        }
+        if next > ancestor && visited.insert(next) && !cache.contains_key(&(ancestor, next)) {
+            pending.extend(connections[&next].iter().copied());
+        }
+    }
+    cache.insert((ancestor, descendant), found);
+    found
 }
 
 fn map_history_error(error: history::ReadHistoryError) -> ReadFileError {
@@ -284,8 +640,8 @@ fn resolve_commit(repository: &Path, revision: &str) -> Result<String, ReadFileE
     }
 }
 
-fn strict_path(bytes: &[u8]) -> Result<String, ReadFileError> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| ReadFileError::PathEncoding)
+fn strict_path(bytes: &[u8]) -> Result<&str, ReadFileError> {
+    std::str::from_utf8(bytes).map_err(|_| ReadFileError::PathEncoding)
 }
 
 fn nul_fields(bytes: &[u8]) -> Vec<&[u8]> {
@@ -504,9 +860,394 @@ mod tests {
         let third = commit(path, "modifica");
         let history = read_history(path, "nuevo.txt").unwrap();
         assert_eq!(
-            history.iter().map(|commit| &commit.sha).collect::<Vec<_>>(),
+            history
+                .iter()
+                .map(|entry| &entry.commit.sha)
+                .collect::<Vec<_>>(),
             vec![&third, &second, &first]
         );
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["nuevo.txt", "nuevo.txt", "anterior.txt"]
+        );
+    }
+
+    #[test]
+    fn file_history_keeps_parallel_edits_and_their_merges_without_unrelated_commits() {
+        let temporary = repository();
+        let repo = temporary.path();
+        let file = repo.join("rules.txt");
+        fs::write(&file, "before\n").unwrap();
+        let initial = commit(repo, "create rules");
+        fs::write(repo.join("README"), "readme\n").unwrap();
+        let fork = commit(repo, "shared fork point");
+        fs::write(repo.join("README"), "more readme\n").unwrap();
+        let hidden_base = commit(repo, "update docs");
+
+        git_ok(repo, &["switch", "-qc", "edit-a", &fork]);
+        fs::write(&file, "after\n").unwrap();
+        let edit_a = commit(repo, "first edit");
+        git_ok(repo, &["switch", "-qc", "edit-b", &fork]);
+        fs::write(&file, "after\n").unwrap();
+        let edit_b = commit(repo, "parallel edit");
+        git_ok(repo, &["switch", "-q", "edit-a"]);
+        git_ok(
+            repo,
+            &["merge", "-q", "--no-ff", "-m", "join edits", "edit-b"],
+        );
+        let join = git_ok(repo, &["rev-parse", "HEAD"]);
+
+        git_ok(repo, &["switch", "-qc", "unrelated", &initial]);
+        fs::write(repo.join("notes.txt"), "unrelated\n").unwrap();
+        let unrelated = commit(repo, "add notes");
+        git_ok(repo, &["switch", "-q", "main"]);
+        git_ok(
+            repo,
+            &["merge", "-q", "--no-ff", "-m", "integrate edits", "edit-a"],
+        );
+        let integration = git_ok(repo, &["rev-parse", "HEAD"]);
+        git_ok(
+            repo,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "integrate notes",
+                "unrelated",
+            ],
+        );
+        let unrelated_merge = git_ok(repo, &["rev-parse", "HEAD"]);
+
+        let rows = read_history(repo, "rules.txt").unwrap();
+        let by_sha: HashMap<_, _> = rows
+            .iter()
+            .map(|row| (row.commit.sha.as_str(), row))
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].commit.sha, integration);
+        assert_eq!(rows[0].kind, FileHistoryKind::Change);
+        assert_eq!(rows[0].merged_from.as_deref(), Some(join.as_str()));
+        assert_eq!(rows[0].commit.parents, [hidden_base.clone(), join.clone()]);
+        assert_eq!(
+            rows[0].parent_connections,
+            [vec![fork.clone()], vec![join.clone()]]
+        );
+        assert_eq!(by_sha[join.as_str()].kind, FileHistoryKind::Merge);
+        assert!(by_sha[join.as_str()].merged_from.is_none());
+        assert_eq!(
+            by_sha[join.as_str()].parent_connections,
+            [vec![edit_a.clone()], vec![edit_b.clone()]]
+        );
+        for edit in [&edit_a, &edit_b] {
+            assert_eq!(by_sha[edit.as_str()].kind, FileHistoryKind::Change);
+            assert_eq!(
+                by_sha[edit.as_str()].parent_connections,
+                [vec![fork.clone()]]
+            );
+        }
+        assert_eq!(by_sha[fork.as_str()].kind, FileHistoryKind::Fork);
+        assert_eq!(by_sha[fork.as_str()].parent_connections, [vec![initial]]);
+        for omitted in [&hidden_base, &unrelated, &unrelated_merge] {
+            assert!(!by_sha.contains_key(omitted.as_str()));
+        }
+    }
+
+    #[test]
+    fn file_history_keeps_merge_which_leaves_the_receiving_version_unchanged() {
+        let temporary = repository();
+        let repo = temporary.path();
+        let file = repo.join("rules.txt");
+        fs::write(&file, "keep\n").unwrap();
+        let initial = commit(repo, "create rules");
+        git_ok(repo, &["switch", "-qc", "feature"]);
+        fs::write(&file, "replace\n").unwrap();
+        let other = commit(repo, "edit rules");
+        git_ok(repo, &["switch", "-q", "main"]);
+        git_ok(
+            repo,
+            &["merge", "-q", "-s", "ours", "-m", "keep rules", "feature"],
+        );
+        let merge = git_ok(repo, &["rev-parse", "HEAD"]);
+
+        let rows = read_history(repo, "rules.txt").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].commit.sha, merge);
+        assert_eq!(rows[0].kind, FileHistoryKind::Merge);
+        assert!(rows[0].merged_from.is_none());
+        assert_eq!(rows[0].parent_connections, [vec![initial], vec![other]]);
+        assert_eq!(fs::read_to_string(file).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn file_history_keeps_the_shared_parent_of_parallel_additions() {
+        let temporary = repository();
+        let repo = temporary.path();
+        let file = repo.join("rules.txt");
+        let readme = repo.join("README");
+        fs::write(&readme, "before\n").unwrap();
+        let earlier = commit(repo, "create readme");
+        fs::write(&readme, "after\n").unwrap();
+        let fork = commit(repo, "shared start");
+
+        git_ok(repo, &["switch", "-qc", "add-a"]);
+        fs::write(&file, "added independently\n").unwrap();
+        let add_a = commit(repo, "first addition");
+        git_ok(repo, &["switch", "-qc", "add-b", &fork]);
+        fs::write(&file, "added independently\n").unwrap();
+        let add_b = commit(repo, "second addition");
+        git_ok(repo, &["switch", "-q", "add-a"]);
+        git_ok(
+            repo,
+            &["merge", "-q", "--no-ff", "-m", "join additions", "add-b"],
+        );
+
+        let rows = read_history(repo, "rules.txt").unwrap();
+        let by_sha: HashMap<_, _> = rows
+            .iter()
+            .map(|row| (row.commit.sha.as_str(), row))
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].kind, FileHistoryKind::Merge);
+        assert_eq!(by_sha[fork.as_str()].kind, FileHistoryKind::Fork);
+        assert_eq!(
+            by_sha[fork.as_str()].parent_connections,
+            [Vec::<String>::new()]
+        );
+        for addition in [&add_a, &add_b] {
+            let row = by_sha[addition.as_str()];
+            assert_eq!(row.kind, FileHistoryKind::Change);
+            assert_eq!(row.commit.parents, [fork.clone()]);
+            assert_eq!(row.parent_connections, [vec![fork.clone()]]);
+        }
+        assert!(!by_sha.contains_key(earlier.as_str()));
+    }
+
+    #[test]
+    fn file_history_collapses_repeated_merges_with_the_same_changes() {
+        let temporary = repository();
+        let repo = temporary.path();
+        let file = repo.join("rules.txt");
+        fs::write(&file, "before\n").unwrap();
+        let initial = commit(repo, "create rules");
+        git_ok(repo, &["switch", "-qc", "edit-a"]);
+        fs::write(&file, "after\n").unwrap();
+        let edit_a = commit(repo, "first edit");
+        git_ok(repo, &["switch", "-qc", "edit-b", &initial]);
+        fs::write(&file, "after\n").unwrap();
+        let edit_b = commit(repo, "parallel edit");
+
+        git_ok(repo, &["switch", "-qc", "integrate-a", &edit_a]);
+        git_ok(repo, &["merge", "-q", "--no-ff", "-m", "join A", "edit-b"]);
+        let join_a = git_ok(repo, &["rev-parse", "HEAD"]);
+        git_ok(repo, &["switch", "-qc", "integrate-b", &edit_b]);
+        git_ok(repo, &["merge", "-q", "--no-ff", "-m", "join B", "edit-a"]);
+        git_ok(repo, &["switch", "-q", "integrate-a"]);
+        git_ok(
+            repo,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "join both integrations",
+                "integrate-b",
+            ],
+        );
+
+        let rows = read_history(repo, "rules.txt").unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].commit.sha, join_a);
+        assert_eq!(rows[0].kind, FileHistoryKind::Merge);
+        assert_eq!(
+            rows[0].parent_connections,
+            [vec![edit_a.clone()], vec![edit_b.clone()]]
+        );
+        assert_eq!(
+            rows[1..]
+                .iter()
+                .map(|row| row.commit.sha.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from([edit_a.as_str(), edit_b.as_str(), initial.as_str()])
+        );
+        assert!(rows[1..]
+            .iter()
+            .all(|row| row.kind == FileHistoryKind::Change));
+    }
+
+    #[test]
+    fn file_history_follows_literal_paths_with_spaces_and_brackets() {
+        let temporary = repository();
+        let repo = temporary.path();
+        fs::write(repo.join("old name.txt"), "tracked\n").unwrap();
+        let initial = commit(repo, "create file with spaces");
+        git_ok(repo, &["mv", "old name.txt", "[rules] current.txt"]);
+        let rename = commit(repo, "rename file");
+        fs::write(repo.join("r current.txt"), "unrelated\n").unwrap();
+        commit(repo, "add neighboring file");
+
+        let rows = read_history(repo, "[rules] current.txt").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].commit.sha, rename);
+        assert_eq!(rows[0].path, "[rules] current.txt");
+        assert_eq!(rows[1].commit.sha, initial);
+        assert_eq!(rows[1].path, "old name.txt");
+    }
+
+    #[test]
+    fn file_history_keeps_the_target_path_when_a_merge_integrates_a_rename() {
+        let temporary = repository();
+        let repo = temporary.path();
+        fs::write(repo.join("old.txt"), "original\n").unwrap();
+        let initial = commit(repo, "create original");
+        git_ok(repo, &["switch", "-qc", "feature"]);
+        git_ok(repo, &["mv", "old.txt", "new.txt"]);
+        let rename = commit(repo, "rename on feature");
+        git_ok(repo, &["switch", "-q", "main"]);
+        fs::write(repo.join("README"), "readme\n").unwrap();
+        let receiving = commit(repo, "update docs");
+        git_ok(
+            repo,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "integrate rename",
+                "feature",
+            ],
+        );
+        let merge = git_ok(repo, &["rev-parse", "HEAD"]);
+
+        let rows = read_history(repo, "new.txt").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].commit.sha, merge);
+        assert_eq!(rows[0].commit.parents, [receiving, rename.clone()]);
+        assert_eq!(rows[0].path, "new.txt");
+        assert_eq!(rows[0].kind, FileHistoryKind::Change);
+        assert_eq!(rows[0].merged_from.as_deref(), Some(rename.as_str()));
+        assert_eq!(rows[1].commit.sha, rename);
+        assert_eq!(rows[1].path, "new.txt");
+        assert_eq!(rows[2].commit.sha, initial);
+        assert_eq!(rows[2].path, "old.txt");
+    }
+
+    #[test]
+    fn file_history_keeps_a_merge_edit_before_an_ordinary_rename() {
+        let temporary = repository();
+        let repo = temporary.path();
+        fs::write(repo.join("old.txt"), "original\n").unwrap();
+        let initial = commit(repo, "create original");
+        git_ok(repo, &["switch", "-qc", "feature"]);
+        fs::write(repo.join("notes.txt"), "notes\n").unwrap();
+        commit(repo, "write notes");
+        git_ok(repo, &["switch", "-q", "main"]);
+        fs::write(repo.join("README"), "readme\n").unwrap();
+        commit(repo, "update docs");
+        git_ok(repo, &["merge", "-q", "--no-ff", "--no-commit", "feature"]);
+        fs::write(repo.join("old.txt"), "edited during merge\n").unwrap();
+        let merge = commit(repo, "edit file during merge");
+        git_ok(repo, &["mv", "old.txt", "new.txt"]);
+        let rename = commit(repo, "rename edited file");
+
+        let rows = read_history(repo, "new.txt").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].commit.sha, rename);
+        assert_eq!(rows[0].path, "new.txt");
+        assert_eq!(rows[1].commit.sha, merge);
+        assert_eq!(rows[1].kind, FileHistoryKind::Change);
+        assert_eq!(rows[1].path, "old.txt");
+        assert!(rows[1].merged_from.is_none());
+        assert_eq!(rows[2].commit.sha, initial);
+    }
+
+    #[test]
+    fn file_history_matches_incoming_mode_and_uses_the_first_exact_match() {
+        let temporary = repository();
+        let repo = temporary.path();
+        fs::create_dir(repo.join("src")).unwrap();
+        let file = repo.join("src/rules.txt");
+        fs::write(&file, "base\n").unwrap();
+        let base = commit(repo, "create rules");
+        fs::write(&file, "incoming\n").unwrap();
+        let regular = commit(repo, "text change");
+        git_ok(repo, &["update-index", "--chmod=+x", "--", "src/rules.txt"]);
+        git_ok(repo, &["commit", "-qm", "mark executable"]);
+        let executable = git_ok(repo, &["rev-parse", "HEAD"]);
+        let tree = git_ok(repo, &["rev-parse", "HEAD^{tree}"]);
+        let duplicate = git_ok(
+            repo,
+            &["commit-tree", &tree, "-p", &base, "-m", "same executable"],
+        );
+        let merge = git_ok(
+            repo,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &base,
+                "-p",
+                &regular,
+                "-p",
+                &executable,
+                "-p",
+                &duplicate,
+                "-m",
+                "combine rules",
+            ],
+        );
+        git_ok(repo, &["reset", "--hard", &merge]);
+
+        let rows = read_history(repo, "src/rules.txt").unwrap();
+        assert_eq!(rows[0].commit.sha, merge);
+        assert_eq!(rows[0].kind, FileHistoryKind::Change);
+        assert_eq!(rows[0].merged_from.as_deref(), Some(executable.as_str()));
+        let serialized = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(serialized["mergedFrom"], executable);
+
+        fs::write(repo.join(".git/shallow"), format!("{merge}\n")).unwrap();
+        let rows = read_history(repo, "src/rules.txt").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].commit.parents.len(), 4);
+        assert!(rows[0].parent_connections.iter().all(Vec::is_empty));
+        assert!(rows[0].merged_from.is_none());
+    }
+
+    #[test]
+    fn file_history_does_not_treat_an_absent_result_as_an_imported_file() {
+        let temporary = repository();
+        let repo = temporary.path();
+        let file = repo.join("rules.txt");
+        fs::write(&file, "keep\n").unwrap();
+        commit(repo, "create rules");
+        git_ok(repo, &["switch", "-qc", "remove-rules"]);
+        fs::remove_file(file).unwrap();
+        commit(repo, "remove rules");
+        git_ok(repo, &["switch", "-q", "main"]);
+        git_ok(
+            repo,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "integrate deletion",
+                "remove-rules",
+            ],
+        );
+        let merge = git_ok(repo, &["rev-parse", "HEAD"]);
+
+        let rows = read_history(repo, "rules.txt").unwrap();
+        assert_eq!(rows[0].commit.sha, merge);
+        assert_eq!(rows[0].kind, FileHistoryKind::Change);
+        assert!(rows[0].merged_from.is_none());
+        assert!(serde_json::to_value(&rows[0])
+            .unwrap()
+            .get("mergedFrom")
+            .is_none());
     }
 
     #[test]

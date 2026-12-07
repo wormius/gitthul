@@ -57,7 +57,11 @@ export function RemoteAccessPanel({ repoId, url }: { repoId: RepoId; url: string
   };
   if (!https && !ssh) return null;
   return (
-    <section className={styles.form} aria-label={`${t('access.title')}: ${url}`}>
+    <section
+      className={styles.form}
+      aria-label={`${t('access.title')}: ${url}`}
+      aria-busy={busy || (!access && !failed)}
+    >
       <strong>{t('access.title')}</strong>
       <span className={styles.cardBody}>{url}</span>
       {access && (

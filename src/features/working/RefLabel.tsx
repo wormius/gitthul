@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react';
+
 import { useI18n } from '@i18n/useI18n';
 import { useDragSource, useDropTarget, type DropVerdict } from '@ui/dragLayerUtils';
 
-import { isDragRef, type DragRef } from './integration';
+import { integrationOffer, isDragRef, type DragRef } from './integration';
 import { RefIcon } from './RefIcon';
 import type { RefLabelItem } from './refs';
 import styles from './RefLabel.module.css';
@@ -9,10 +11,8 @@ import { useWorkingStore } from './workingStore';
 
 interface RefLabelProps {
   item: RefLabelItem;
-  /** Si está presente, la etiqueta es arrastrable y destino de suelta — F2.7. */
+  /** Si está presente, la etiqueta es arrastrable — F2.7. */
   drag?: DragRef;
-  /** Callback al recibir una suelta válida — F2.7. */
-  onDrop?: (source: DragRef) => void;
   className?: string;
   onDoubleClick?: () => void;
 }
@@ -28,9 +28,9 @@ interface RefLabelProps {
  * Sin cambios de caja al pasar el ratón: la invariante 1 no admite que el hover
  * mueva la fila, así que solo cambian color y sombra interior.
  *
- * Desde F2.7 es arrastrable y destino de suelta cuando `drag` está presente.
+ * Desde F2.7 es arrastrable cuando `drag` está presente.
  */
-export function RefLabel({ item, drag, onDrop, className, onDoubleClick }: RefLabelProps) {
+export function RefLabel({ item, drag, className, onDoubleClick }: RefLabelProps) {
   const { t } = useI18n();
   const refColors = useWorkingStore((state) => state.refColors);
 
@@ -99,7 +99,6 @@ export function RefLabel({ item, drag, onDrop, className, onDoubleClick }: RefLa
       kindLabel={kindLabel}
       icons={icons}
       drag={drag}
-      onDrop={onDrop}
       className={className}
       style={branchStyle}
       onDoubleClick={onDoubleClick}
@@ -116,7 +115,6 @@ function DraggableLabel({
   kindLabel,
   icons,
   drag,
-  onDrop,
   className,
   style,
   onDoubleClick,
@@ -125,7 +123,6 @@ function DraggableLabel({
   kindLabel: string;
   icons: React.ReactNode;
   drag: DragRef;
-  onDrop?: (source: DragRef) => void;
   className?: string;
   style?: React.CSSProperties;
   onDoubleClick?: () => void;
@@ -136,42 +133,18 @@ function DraggableLabel({
     className: styles.label,
   });
 
-  const dropProps = useDropTarget({
-    accepts: (payload): DropVerdict | null => {
-      if (!isDragRef(payload)) return null;
-      if (payload.kind === drag.kind && payload.name === drag.name) return null;
-
-      return 'valid';
-    },
-    onDrop: (payload) => {
-      if (isDragRef(payload)) onDrop?.(payload);
-    },
-    className: '',
-  });
-
   return (
     <span
-      className={[
-        dragProps.className,
-        dropProps.className,
-        item.isHead ? styles.head : '',
-        className,
-      ]
+      className={[dragProps.className, item.isHead ? styles.head : '', className]
         .filter(Boolean)
         .join(' ')}
       title={kindLabel}
       data-kind={item.kind}
       data-ghost={dragProps['data-ghost']}
-      data-drop={dropProps['data-drop']}
-      data-over={dropProps['data-over']}
       style={style}
       draggable
       onDragStart={dragProps.onDragStart}
       onDragEnd={dragProps.onDragEnd}
-      onDragEnter={dropProps.onDragEnter}
-      onDragOver={dropProps.onDragOver}
-      onDragLeave={dropProps.onDragLeave}
-      onDrop={dropProps.onDrop}
       onDoubleClick={(event) => {
         event.stopPropagation();
         onDoubleClick?.();
@@ -179,6 +152,33 @@ function DraggableLabel({
     >
       {icons}
       <span className={styles.name}>{item.name}</span>
+    </span>
+  );
+}
+
+export function RefLabelDropTarget({
+  target,
+  onDrop,
+  children,
+}: {
+  target: DragRef;
+  onDrop: (source: DragRef) => void;
+  children: ReactNode;
+}) {
+  const dropProps = useDropTarget({
+    accepts: (payload): DropVerdict | null => {
+      if (!isDragRef(payload)) return null;
+      return integrationOffer(payload, target) === null ? null : 'valid';
+    },
+    onDrop: (payload) => {
+      if (isDragRef(payload)) onDrop(payload);
+    },
+  });
+
+  // La celda recibe la suelta y solo el chip muestra el resalte.
+  return (
+    <span {...dropProps} className={styles.dropTarget} data-ref-drop-target="">
+      {children}
     </span>
   );
 }

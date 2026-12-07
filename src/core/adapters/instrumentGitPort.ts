@@ -171,6 +171,7 @@ const SAFE_KEYS = new Set([
   'prune',
   'strategy',
   'mainline',
+  'noCommit',
   'drop',
   'autoStash',
   'remoteMode',

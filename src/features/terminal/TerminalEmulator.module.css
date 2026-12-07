@@ -1,5 +1,6 @@
 .emulator {
   position: relative;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -14,9 +15,10 @@
   inset-block-start: var(--space-2);
   inset-inline-end: var(--space-3);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
-  max-width: calc(100% - var(--space-6));
+  max-width: calc(100% - var(--space-4));
   padding: var(--space-1);
   background: var(--surface-raised);
   border: var(--border-width) solid var(--border-subtle);
@@ -40,7 +42,9 @@
 }
 
 .searchInput {
-  width: min(18rem, 55vw);
+  flex: 1 1 8rem;
+  width: min(18rem, 45cqw);
+  min-width: 0;
 }
 
 .linkPrompt {
@@ -51,6 +55,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  max-height: calc(100% - var(--space-4));
+  overflow-y: auto;
   width: min(26rem, calc(100% - var(--space-6)));
   padding: var(--space-4);
   color: var(--text-primary);
@@ -63,6 +69,7 @@
 
 .linkActions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
 }

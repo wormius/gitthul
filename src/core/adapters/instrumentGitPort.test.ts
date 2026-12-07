@@ -27,6 +27,20 @@ describe('instrumentGitPort', () => {
     expect(await log.read()).toEqual([]);
   });
 
+  it('registra si el cherry-pick se pidió sin hacer commit', async () => {
+    const log = createMockLogPort({ debugEnabled: true });
+    const call = vi.fn().mockResolvedValue({ operation: { kind: 'none' } });
+    const git = instrumentGitPort(createTauriGitPort(call), log);
+
+    await git.cherryPick('repo', ['a'.repeat(40)], {
+      noCommit: true,
+      precondition: { targetRef: 'main', targetOid: 'b'.repeat(40) },
+    });
+
+    const completed = (await log.read()).find((entry) => entry.context?.phase === 'success');
+    expect(completed?.context?.requestData?.['options.noCommit']).toBe(true);
+  });
+
   it('un error desconocido conserva diagnóstico, metadatos y petición sin depender de debug', async () => {
     const log = createMockLogPort();
     const source = createMockGitPort();

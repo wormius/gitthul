@@ -14,6 +14,22 @@ const total = (widths: Record<string, number>) =>
   Object.values(widths).reduce((sum, width) => sum + width, 0);
 
 describe('columnas restringidas al panel', () => {
+  it('conserva mínimos explícitos cuando se permite desplazar la tabla', () => {
+    const fitted = fitColumnWidths(columns, (key) => preferred[key]!, 200, true);
+    expect(total(fitted)).toBe(398);
+    for (const column of columns) expect(fitted[column.key]).toBe(column.minWidth);
+    expect(resizeColumnWidths(columns, fitted, 'subject', 300)).toEqual(fitted);
+  });
+
+  it('recupera el reparto flexible al ampliar u ocultar columnas', () => {
+    expect(fitColumnWidths(columns, (key) => preferred[key]!, 600, true)).toEqual(
+      fitColumnWidths(columns, (key) => preferred[key]!, 600),
+    );
+    const visible = columns.slice(0, 2);
+    const fitted = fitColumnWidths(visible, (key) => preferred[key]!, 200, true);
+    expect(fitted).toEqual({ graph: 120, subject: 80 });
+  });
+
   it.each([1200, 970, 600, 398, 200])(
     'caben en un panel de %s px, incluso por debajo de los mínimos',
     (available) => {

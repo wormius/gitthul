@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Branch, RefsSnapshot, Tag } from '@core/domain/refs';
 import { I18nProvider } from '@i18n/I18nProvider';
 import { DragLayer } from '@ui/DragLayer';
+import dragStyles from '@ui/DragLayer.module.css';
 
 import { expectNoHoverShift } from '../../test/noShift';
 import type { DragRef } from './integration';
@@ -207,6 +208,99 @@ describe('RefLabelCluster', () => {
 
     expect(onReferenceDrop).toHaveBeenCalledWith(
       { kind: 'branch', name: 'dev', ref: 'refs/heads/dev' },
+      { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
+    );
+  });
+
+  it('recibe una rama distinta en un destino local desplegado que no es HEAD', () => {
+    const onReferenceDrop = vi.fn();
+    renderCluster(onReferenceDrop);
+
+    const source = screen.getByTitle('Rama activa main');
+    fireEvent.dragStart(source);
+    fireEvent.dragEnter(
+      screen.getByRole('button', { name: 'Ver las otras 4 referencias de este commit' }),
+    );
+
+    const target = screen.getByTitle('Rama dev, la local y la remota en el mismo commit');
+    fireEvent.dragOver(target);
+    expect(target.closest('[data-ref-drop-target]')).toHaveAttribute('data-drop', 'valid');
+    fireEvent.drop(target);
+
+    expect(onReferenceDrop).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
+      { kind: 'branch', name: 'dev', ref: 'refs/heads/dev' },
+    );
+  });
+
+  it('acepta una rama remota en el fondo de la celda cuando hay un solo destino', () => {
+    const onReferenceDrop = vi.fn();
+    const source = {
+      kind: 'branch',
+      name: 'origin/release',
+      ref: 'refs/remotes/origin/release',
+    } as const;
+
+    render(
+      <I18nProvider initialLocale="es-MX">
+        <DragLayer>
+          <RefLabel item={labelNamed('release')} drag={source} />
+          <RefLabelCluster
+            items={[labelNamed('dev')]}
+            connector={<span data-testid="ref-connector" />}
+            wrap={(_item, label) => label}
+            onReferenceDrop={onReferenceDrop}
+          />
+        </DragLayer>
+      </I18nProvider>,
+    );
+
+    const target = screen.getByTitle('Rama dev, la local y la remota en el mismo commit');
+    const background = target.closest('[data-ref-drop-target]');
+
+    if (background === null) throw new Error('No existe el destino de la celda');
+
+    expect(background).toContainElement(screen.getByTestId('ref-connector'));
+    expect(background).not.toHaveAttribute('draggable');
+    fireEvent.dragStart(screen.getByTitle('Rama remota release'));
+    expect(fireEvent.dragOver(background)).toBe(false);
+    expect(background).toHaveAttribute('data-drop', 'valid');
+    expect(background).not.toHaveClass(dragStyles.target!);
+    fireEvent.drop(background);
+
+    expect(onReferenceDrop).toHaveBeenCalledExactlyOnceWith(source, {
+      kind: 'branch',
+      name: 'dev',
+      ref: 'refs/heads/dev',
+    });
+  });
+
+  it('exige apuntar a una referencia explícita si la fila contiene varias', () => {
+    const onReferenceDrop = vi.fn();
+    renderCluster(onReferenceDrop);
+
+    const badge = screen.getByRole('button', {
+      name: 'Ver las otras 4 referencias de este commit',
+    });
+    const cluster = badge.parentElement;
+
+    if (cluster === null) throw new Error('No existe el grupo de etiquetas');
+
+    fireEvent.mouseEnter(badge);
+    const source = screen.getByTitle('Rama remota release');
+    const target = screen.getByTitle('Rama activa main').closest('[data-ref-drop-target]');
+
+    if (target === null) throw new Error('No existe el destino de la etiqueta');
+
+    fireEvent.dragStart(source);
+    expect(fireEvent.dragOver(badge)).toBe(true);
+    expect(fireEvent.dragOver(cluster)).toBe(true);
+    expect(onReferenceDrop).not.toHaveBeenCalled();
+
+    expect(fireEvent.dragOver(target)).toBe(false);
+    fireEvent.drop(target);
+    expect(onReferenceDrop).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'branch', name: 'origin/release', ref: 'refs/remotes/origin/release' },
       { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
     );
   });

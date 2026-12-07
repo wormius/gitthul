@@ -16,6 +16,8 @@
 .panel {
   display: flex;
   flex-direction: column;
+  max-height: calc(100dvh - var(--space-7));
+  overflow-y: auto;
   gap: var(--space-4);
   width: clamp(320px, 50vw, 440px);
   padding: var(--space-5);
@@ -28,7 +30,7 @@
 .title {
   margin: 0;
   color: var(--text-primary);
-  font-size: var(--text-base);
+  font-size: var(--text-lg);
   font-weight: var(--font-weight-medium);
   line-height: 1.4;
 }

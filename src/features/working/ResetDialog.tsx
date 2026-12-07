@@ -55,7 +55,7 @@ export function ResetDialog({
       footer={
         <>
           <Button
-            variant="primary"
+            variant={mode === 'hard' ? 'danger' : 'primary'}
             disabled={busy}
             onClick={() => {
               onConfirm(sha, mode);

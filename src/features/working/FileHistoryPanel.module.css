@@ -12,8 +12,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: var(--border-width) solid var(--border-subtle);
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--surface-header);
+  border-bottom: var(--border-width) solid var(--border-hairline);
 }
 
 .title {
@@ -39,27 +40,29 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: var(--space-4);
-  background-color: var(--surface-raised);
+  padding: var(--space-3);
+  background-color: var(--surface-header);
   border-bottom: var(--border-width) solid var(--border-strong);
 }
 
 .fileName {
   color: var(--text-primary);
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 
 .filePath {
   color: var(--text-muted);
   font-family: var(--font-family-code);
   font-size: var(--code-size-sm);
+  overflow-wrap: anywhere;
 }
 
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: var(--space-3);
-  margin: var(--space-3) 0 0;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0 0;
 }
 
 .facts > div {
@@ -74,55 +77,41 @@
 
 .facts dd {
   margin: var(--space-1) 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-.list {
+.facts dd .sha {
+  display: block;
+  font-size: inherit;
+}
+
+/* Los carriles se enlazan con la fila siguiente al ras, como en la tabla. */
+.list > div > div {
+  padding-block: 0;
+  border-radius: 0;
+}
+
+.row,
+.context {
   display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  gap: var(--space-2);
-  list-style: none;
-}
-
-.card,
-.row {
-  display: flex;
-  border-radius: var(--radius-sm);
-}
-
-.card {
-  border: var(--border-width) solid var(--border-subtle);
-  background-color: var(--surface-panel);
-}
-
-.card[data-current] {
-  background-color: var(--surface-selected);
-  border-color: var(--border-accent);
-  box-shadow: inset var(--space-1) 0 0 var(--accent);
-}
-
-.card > .row {
-  flex: 1 1 auto;
-}
-
-.row:hover {
-  background-color: var(--surface-hover);
-}
-
-/* El botón que ocupa la fila entera. Sin fondo ni borde propios: el resalte lo
-   pinta la fila, así que pulsar no cambia ninguna caja — invariante 1. */
-.open {
-  flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: 1fr auto auto;
-  grid-template-rows: auto auto;
   align-items: center;
-  gap: var(--space-3);
+  flex: 1 1 0;
   min-width: 0;
-  padding: var(--space-2) var(--space-3);
+  height: 100%;
+}
+
+.open {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-2) 0 0;
   color: inherit;
   font: inherit;
   text-align: start;
@@ -132,9 +121,59 @@
   cursor: pointer;
 }
 
+.open[data-current],
+.context[data-current] {
+  background-color: var(--surface-selected);
+}
+
+.open[data-base],
+.context[data-base] {
+  background-color: var(--surface-info);
+}
+
 .open:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: calc(var(--focus-ring-offset) * -1);
+}
+
+.drawing {
+  position: relative;
+  display: block;
+  flex: none;
+}
+
+.nodeMarker {
+  position: absolute;
+  top: 50%;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border: var(--border-width) solid var(--text-accent);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.nodeMarker[data-kind='base'] {
+  border-color: var(--text-info);
+}
+
+.rowText {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.rowHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.rowHeading .sha {
+  flex: none;
 }
 
 .summary {
@@ -153,10 +192,54 @@
 }
 
 .meta {
-  grid-row: 2;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+.meta > :not(.byline) {
+  flex: none;
+}
+
+.meta .current {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta > .mergedFrom {
+  display: flex;
+  align-items: baseline;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mergedFrom > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.mergedFrom > .sha {
+  flex: none;
+  font-size: inherit;
+}
+
+.byline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mergedFrom + .byline {
+  flex: 1 1 0;
 }
 
 .sha {
@@ -165,9 +248,28 @@
   font-size: var(--code-size-sm);
 }
 
-.order {
-  grid-row: 2;
-  grid-column: 3;
+.context {
+  gap: var(--space-2);
+  padding-inline-end: var(--space-2);
+  background-color: var(--surface-panel);
+}
+
+.contextText {
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  min-width: 0;
+  column-gap: var(--space-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.contextText > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.connector {
   color: var(--text-muted);
   font-size: var(--text-xs);
 }

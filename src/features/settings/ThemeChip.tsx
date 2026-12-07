@@ -23,12 +23,12 @@ interface ThemeChipProps {
  *
  * Lleva `data-theme` y `data-mode`, así que resuelve su propia capa de roles
  * (ver la cabecera de `roles.css`) y todo lo que enseña —fondo, borde, rótulo,
- * acento y terminal— sale del tema en cuestión. De ahí
+ * acento principal y secundario— sale del tema en cuestión. De ahí
  * que el contraste del rótulo esté garantizado por la misma prueba que cuida los
  * combinaciones de tema, modo y variante.
  *
- * El anillo de lo elegido es `outline` y la palomita reserva su caja desde el
- * principio: la invariante 1 prohíbe que señalar algo mueva la caja.
+ * La elección añade una marca interior y una palomita; el foco conserva su
+ * anillo exterior independiente. Ninguno altera las dimensiones de la ficha.
  */
 export function ThemeChip({
   theme,
@@ -59,13 +59,10 @@ export function ThemeChip({
       onBlur={onPeekEnd}
     >
       <span className={styles.swatches} aria-hidden="true">
-        <span className={styles.miniRail} />
-        <span className={styles.miniMain}>
-          <span className={styles.accent} />
-          <span className={styles.miniRow} />
-          <span className={styles.miniRow} />
-          <span className={styles.miniTerminal}>❯ _</span>
-        </span>
+        <span className={styles.canvas} />
+        <span className={styles.surface} />
+        <span className={styles.accent} />
+        <span className={styles.secondary} />
       </span>
       <span className={styles.text}>
         <span className={styles.label}>{label}</span>

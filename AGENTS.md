@@ -56,15 +56,31 @@ Los arrastres internos usan los eventos HTML5 del frontend. Mantener
 app.windows[].dragDropEnabled=false en la configuración Tauri: su manejador
 nativo sustituye al de WebView2 y bloquea esos gestos en Windows. La aplicación
 no consume eventos nativos DragDropEvent de Tauri.
+Aceptar un destino válido en dragenter y dragover aunque todavía no se haya
+pintado el indicador. El puntero puede soltarse antes del siguiente dragover.
+En el grafo, un destino único ocupa la celda Rama/Tag. En filas con varias
+referencias, la suelta apunta a una etiqueta concreta. El resalte de arrastre
+se pinta en la etiqueta.
 
-En GitWorking, los separadores y el control de plegado de detalles no cierran el
-diff ni cambian la selección. El panel de detalles plegado conserva una tira con su
-botón de despliegue y mantiene montado su contenido oculto para conservar
+En GitWorking, los separadores y los controles de plegado de referencias y
+detalles no cierran el diff ni cambian la selección. El panel de detalles plegado
+conserva una tira con su botón de despliegue y mantiene montado su contenido oculto para conservar
 borradores y filtros. SplitPane recupera ratios inválidos con su reparto inicial;
 cuando no caben ambos mínimos, distribuye el espacio en proporción a ellos.
 En Seguimiento y Stage, el botón de plegado se alinea antes de la papelera y el
 filtro. StagingPanel reserva su espacio; WorkingView conserva el botón fuera del
 contenido inert y mantiene su nodo al plegar para conservar el foco del teclado.
+El reparto inicial limita la anchura de ambos laterales en ventanas grandes;
+los ratios guardados prevalecen y redimensionar no pliega paneles automáticamente.
+Las ramas conservan la jerarquía por prefijos separados con / en el árbol.
+CommitTable preserva mínimos legibles y desplaza horizontalmente la tabla cuando
+no caben. Mantener accesible el scroll vertical, sincronizar cabecera/cuerpo y
+reservar el espacio de las barras nativas; el grafo conserva su scroll propio.
+Esta opción de DataGrid no se activa en el grafo de Terminal.
+
+Las marcas de MarkerScrollbar son visuales. El control de desplazamiento
+recibe el arrastre aunque se superponga a una marca y la pista centra la vista
+en el punto pulsado.
 
 Cerrar una terminal activa prioriza la pestaña del repositorio de su panel
 activo; sin coincidencia usa el historial de foco de repositorios de la sesión.
@@ -114,6 +130,11 @@ banner o estado de interfaz sin comprobar el resultado Git cuando corresponda.
 Preservar la serialización por repositorio, la revalidación previa a escrituras y
 las protecciones frente a cambios concurrentes, worktrees y pérdida de datos.
 
+Al soltar una rama sobre otra rama local desde el grafo o las referencias, la
+vista previa fija ambas puntas. Si el destino no está activo, la confirmación
+del merge cambia a ese destino bajo el mismo bloqueo y checkpoint. Mantener el
+auto-stash del checkout habitual y detener la fusión si falla ese cambio.
+
 No sustituir errores significativos por éxito ni confundir cancelación con fallo.
 La lectura de referencias conserva el upstream configurado aunque su referencia
 se haya eliminado: Branch.upstreamMissing indica esa ausencia y los conteos
@@ -156,6 +177,42 @@ El diff de un stash usa DiffSource.stash: la instantánea rastreada y el tercer 
 para las rutas sin seguimiento. El visor de archivo lee el blob que resolvió el diff,
 también para archivos truncados; no buscar esos archivos en disco ni en el árbol
 rastreado del stash. DiffSource.commit conserva la comparación contra el primer padre.
+
+GitPort.cherryPick con noCommit aplica la selección en el orden confirmado y
+deja los cambios en el índice con HEAD fijo. En conflictos, continuar aplica
+los commits pendientes sin crear un commit. Conservar el staging cierra la
+secuencia y mantiene lo aplicado hasta ese punto. El aborto restaura los
+cambios que pertenecen a la operación y conserva el trabajo previo y ajeno.
+Al resolver los conflictos de un cherry-pick sin commit, ofrecer la acción de
+cierre en Resolver. Mostrar la opción de omitir únicamente si quedan commits
+por aplicar o si GitThul no puede determinar cuántos quedan.
+Acotar el checkpoint a las rutas que Git puede modificar cuando se pueda
+determinar su alcance. Usar una captura completa ante escrituras de alcance incierto.
+La proyección de un cherry-pick individual con merge-tree escribe objetos solo
+en un almacén temporal. Si Git proyecta una ruta que no existía en los árboles
+de entrada, usar una captura completa para cubrir los nombres que genere.
+Para omitir un cherry-pick sin commit, verificar el delta de cada commit contra
+su padre y el contenido y modo de las rutas afectadas en el índice.
+
+El grafo del historial de archivo proyecta ancestros por cada padre real.
+FileHistoryEntry.parentConnections alimenta el dibujo en orden topológico y
+Commit.parents sigue siendo el dato que gobierna el diff. Solo kind=change
+cuenta como commit del archivo y abre el visor desde el grafo. Las entradas
+merge y fork representan conexiones sin cambios respecto al primer padre.
+Conservar merges de conexión solo si incorporan cambios del archivo al recorrido
+del primer padre y mantener únicamente las conexiones de los caminos proyectados.
+Conservar el padre común directo de carriles visibles como fork aunque sea
+anterior al primer cambio del archivo.
+Señalar la base solo para el diff de commit activo. La selección y la base
+modifican el resaltado y el resumen sin alterar las filas, sus alturas, los
+carriles ni las conexiones de la proyección. Si el primer padre queda fuera
+del grafo, identificarlo por su SHA en el resumen. Al abrir una revisión anterior
+a un renombrado, conservar la ruta de consulta del historial y abrir el visor
+con la ruta histórica de esa revisión.
+FileHistoryEntry.mergedFrom identifica el primer padre entrante cuya entrada
+coincide en ruta, objeto y modo con el archivo resultante de un merge que
+cambia el archivo respecto al primer padre. La etiqueta usa ese SHA y el diff
+usa el primer padre real.
 
 GitPort.applyStash con options.paths aplica únicamente esa selección al árbol de
 trabajo y conserva el índice y el stash. Verificar el OID del stash y el estado
@@ -203,6 +260,12 @@ los editores de Resolver. En solo lectura, clipboard.sourceText puede conservar
 la fuente sin relleno de alineación; el resultado editable copia siempre el
 documento actual. Seleccionar, copiar o abrir el menú no modifica decisiones del
 conflicto ni activa los espacios de edición reservados al clic izquierdo.
+El diff oculta el cursor de escritura. Al pulsar texto en la otra columna,
+conserva la posición visible al cambiar el foco, antes de resolver la selección.
+
+Resolver comprueba una vez por operación si hay resoluciones automáticas. El
+checkpoint solo cubre las rutas con una resolución prevista. Revalidar las
+etapas del índice antes de aplicar el plan.
 
 Resolver alinea las líneas por contenido y conserva sus terminadores originales.
 La clave equipara CRLF/LF y conserva la presencia del salto final para no alinear
@@ -271,6 +334,15 @@ checkpoints persistentes; las capturas locales pequeñas siguen en memoria. Mant
 capturas de alcance limitado para operaciones predecibles y completas para terminal,
 integraciones, hooks, auto-stash y otras escrituras cuyo alcance no se conoce antes.
 Cubrir colisiones con ignorados, flags del índice y los tres padres de un stash.
+La limpieza automática comprueba los límites de cantidad, tamaño y edad antes de
+validar los hashes. Toda eliminación sigue exigiendo la validación completa.
+Verificar cada objeto compartido una vez por recorrido e iniciar el intervalo
+entre limpiezas automáticas al terminar cada recorrido.
+
+Antes de cambiar de revisión con auto-stash, verificar que Git dejó limpio el
+trabajo rastreado. Si tras el guardado persisten cambios, cancelar el checkout
+y recuperar el estado anterior con su checkpoint, conservando los bytes del
+árbol de trabajo, el índice y la pila de stashes. No abrir el resolutor en este caso.
 
 Una integración puede terminar antes de que la reaplicación de su auto-stash
 genere conflictos. WorkingStatus.recoveryOperation = autoStash identifica esa

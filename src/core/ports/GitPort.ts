@@ -1,10 +1,10 @@
 import type {
   CommitSequencePrecondition,
-  Commit,
   CommitDetails,
   CommitPage,
   CommitPageRequest,
   CommitRequest,
+  FileHistoryEntry,
   Person,
   Sha,
 } from '@core/domain/commit';
@@ -237,8 +237,12 @@ export interface GitPort {
   /** Las tres versiones de un archivo en conflicto, para el resolutor. */
   readConflict: (id: RepoId, path: string, query?: TextQuery) => Promise<ConflictContents>;
 
-  /** Los commits que tocaron `path`, más reciente primero — `git log --follow`. */
-  readFileHistory: (id: RepoId, path: string, query?: GitQuery) => Promise<readonly Commit[]>;
+  /** Grafo del archivo. Cada nodo precede a todos sus padres visibles. */
+  readFileHistory: (
+    id: RepoId,
+    path: string,
+    query?: GitQuery,
+  ) => Promise<readonly FileHistoryEntry[]>;
 
   /** Árbol completo de una revisión. Sin `at`, devuelve HEAD. */
   readTree: (id: RepoId, at?: Sha, query?: GitQuery) => Promise<readonly TreeEntry[]>;
@@ -465,11 +469,18 @@ export interface GitPort {
     query?: GitQuery,
   ) => Promise<IntegrationPreview>;
 
-  /** Trae `source` a la rama activa. Con `noFastForward` siempre deja commit de fusión. */
+  /**
+   * Trae `source` a la rama activa. Con `checkoutTarget`, cambia primero a la
+   * rama local de la precondición. Con `noFastForward`, exige un commit de fusión.
+   */
   merge: (
     id: RepoId,
     source: string,
-    options?: { noFastForward?: boolean; precondition?: IntegrationPrecondition },
+    options?: {
+      noFastForward?: boolean;
+      checkoutTarget?: boolean;
+      precondition?: IntegrationPrecondition;
+    },
     query?: GitQuery,
   ) => Promise<Repository>;
   /** Reescribe los commits propios de la rama activa encima de `onto`. */
@@ -479,11 +490,11 @@ export interface GitPort {
     options?: { precondition?: IntegrationPrecondition },
     query?: GitQuery,
   ) => Promise<Repository>;
-  /** Los commits en el orden dado: quien los seleccionó sabe cuál va primero. */
+  /** Los commits en el orden dado. Con `noCommit`, sus cambios quedan en staging. */
   cherryPick: (
     id: RepoId,
     shas: readonly Sha[],
-    options?: { precondition?: CommitSequencePrecondition; mainline?: number },
+    options?: { precondition?: CommitSequencePrecondition; mainline?: number; noCommit?: boolean },
     query?: GitQuery,
   ) => Promise<Repository>;
   revert: (

@@ -158,49 +158,35 @@ export interface DropTargetProps {
  *
  * El veredicto se recalcula en cada repintado a partir de lo que viaja, pero
  * solo se expone visualmente en el destino que está bajo el puntero. Solo el
- * válido acepta la suelta: sin `preventDefault` en el `dragover`
- * el sistema enseña el cursor de rechazo y el `drop` no llega nunca.
+ * válido acepta la suelta, incluso si se suelta al entrar en un elemento antes
+ * de que llegue su siguiente `dragover`.
  */
 export function useDropTarget(options: DropTargetOptions): DropTargetProps {
   const layer = useDragLayer();
   const id = useId();
   const session = layer.session;
-  const verdict = session !== null && session.revealed ? options.accepts(session.payload) : null;
-  const over = verdict !== null && layer.over === id;
+  const verdict = session === null ? null : options.accepts(session.payload);
+  const over = session?.revealed === true && verdict !== null && layer.over === id;
+
+  const acceptPointer = (event: DragEvent<HTMLElement>) => {
+    if (session === null) return;
+
+    layer.hover(id);
+    if (verdict === null) return;
+
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = verdict === 'valid' ? (options.effect ?? 'move') : 'none';
+    }
+    if (verdict === 'valid') event.preventDefault();
+  };
 
   return {
     className: [styles.target, options.className].filter(Boolean).join(' '),
     'data-drop': over ? verdict : undefined,
     'data-over': over ? '' : undefined,
 
-    onDragEnter() {
-      if (session === null) return;
-
-      layer.hover(id);
-    },
-
-    onDragOver(event) {
-      if (session === null) return;
-
-      /*
-       * Se anota quién tiene el puntero encima aunque todavía no haya veredicto:
-       * el primer `dragover` de un arrastre es el que revela la sesión, y en él
-       * el veredicto de este repintado sigue siendo `null`. Sin esto, apuntar a
-       * un destino sin mover más el ratón no lo encendería hasta el siguiente.
-       *
-       * También aquí y no solo en el `dragenter`: entrar en un hijo dispara un
-       * `dragleave` del padre que apagaría el resalte sin haber salido.
-       */
-      layer.hover(id);
-
-      if (verdict === null) return;
-
-      if (event.dataTransfer) {
-        event.dataTransfer.dropEffect = verdict === 'valid' ? (options.effect ?? 'move') : 'none';
-      }
-
-      if (verdict === 'valid') event.preventDefault();
-    },
+    onDragEnter: acceptPointer,
+    onDragOver: acceptPointer,
 
     onDragLeave(event) {
       // Pasar a un hijo también dispara `dragleave`: solo cuenta salir del todo.

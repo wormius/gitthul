@@ -80,6 +80,21 @@ pub(super) fn checkout_change_count(repository: &Path) -> Result<usize, ReadStat
         .sum())
 }
 
+pub(super) fn has_tracked_checkout_changes(repository: &Path) -> Result<bool, ReadStatusError> {
+    let output = git_output(
+        repository,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+            "--no-renames",
+        ],
+    )?;
+    Ok(!output.stdout.is_empty())
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitPrecondition {

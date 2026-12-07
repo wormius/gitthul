@@ -539,8 +539,7 @@ export interface HunkMarkers {
  */
 export function hunkMarkers(
   blocks: readonly DiffBlock[],
-  tone: MarkerTone | ((block: DiffBlock, rows: readonly DiffRow[]) => MarkerTone),
-  label: (block: DiffBlock, rows: readonly DiffRow[]) => string,
+  tone: MarkerTone | ((rows: readonly DiffRow[]) => MarkerTone),
   /**
    * Si cada hunk lleva su cabecera delante, que ocupa `HEADER_ROWS`.
    *
@@ -593,12 +592,7 @@ export function hunkMarkers(
         id: `${block.key}-change-${String(change)}`,
         from,
         to: offset,
-        tone: lineEndingOnly
-          ? 'neutral'
-          : typeof tone === 'function'
-            ? tone(block, changedRows)
-            : tone,
-        label: label(block, changedRows),
+        tone: lineEndingOnly ? 'neutral' : typeof tone === 'function' ? tone(changedRows) : tone,
       });
     }
   }

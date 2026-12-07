@@ -120,7 +120,7 @@ export function AuthenticationDialog({
         </>
       }
     >
-      <div className={styles.root}>
+      <div className={styles.root} aria-busy={busy}>
         <p className={styles.cardBody}>
           {request.repository}
           <br />

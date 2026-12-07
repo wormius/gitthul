@@ -7,7 +7,7 @@ import {
   type GitErrorParams,
 } from '@core/domain/errors';
 import type { FileContents, FileDiff } from '@core/domain/diff';
-import type { CommitDetails, CommitPage, Person } from '@core/domain/commit';
+import type { CommitDetails, CommitPage, FileHistoryEntry, Person } from '@core/domain/commit';
 import type { IntegrationPreview, RefsSnapshot } from '@core/domain/refs';
 import type {
   PullResult,
@@ -273,7 +273,7 @@ export function createTauriGitPort(
     readTree: (id, at, options) =>
       query<readonly TreeEntry[]>('git_read_tree', { id, at: at ?? null }, options),
     readFileHistory: (id, path, options) =>
-      query<CommitDetails['commit'][]>('git_read_file_history', { id, path }, options),
+      query<readonly FileHistoryEntry[]>('git_read_file_history', { id, path }, options),
     previewIntegration: async (id, kind, source, target, options) => {
       throwIfCancelled(options);
       const operationId = `preview-${Date.now()}-${previewSequence++}`;
@@ -310,7 +310,10 @@ export function createTauriGitPort(
         {
           id,
           source,
-          options: { noFastForward: options?.noFastForward ?? false },
+          options: {
+            noFastForward: options?.noFastForward ?? false,
+            ...(options?.checkoutTarget ? { checkoutTarget: true } : {}),
+          },
           precondition,
         },
         queryOptions,
@@ -335,6 +338,7 @@ export function createTauriGitPort(
           shas,
           precondition,
           mainline: options?.mainline ?? null,
+          ...(options?.noCommit === true ? { noCommit: true } : {}),
         },
         queryOptions,
       );

@@ -6,7 +6,7 @@
   border-top: 1px solid var(--border-subtle);
   background: var(--terminal-bg);
   font-family: var(--font-family-code);
-  font-size: var(--code-size-base);
+  font-size: var(--code-size-md);
 }
 
 .prompt {

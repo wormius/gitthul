@@ -62,7 +62,7 @@
 .surface :global(.cm-editor .cm-gutters) {
   color: var(--text-muted);
   background-color: var(--editor-gutter);
-  border-right: var(--border-width) solid var(--border-subtle);
+  border-right: var(--border-width) solid var(--border-hairline);
 }
 
 .surface :global(.cm-editor .cm-lineNumbers .cm-gutterElement) {

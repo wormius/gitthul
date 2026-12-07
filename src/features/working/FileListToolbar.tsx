@@ -168,29 +168,31 @@ export function FileListToolbar({
           onChange={onFilterChange}
         />
 
-        <Dropdown
-          label={t('working.fileList.sortBy')}
-          menuLabel={t('working.fileList.sortBy')}
-          icon={<SortIcon />}
-          hideLabel
-          size="sm"
-          variant="ghost"
-          align="end"
-          items={items}
-        />
+        <div className={styles.viewControls}>
+          <Dropdown
+            label={t('working.fileList.sortBy')}
+            menuLabel={t('working.fileList.sortBy')}
+            icon={<SortIcon />}
+            hideLabel
+            size="sm"
+            variant="ghost"
+            align="end"
+            items={items}
+          />
 
-        <SegmentedControl<FileView>
-          label={t('working.fileList.view')}
-          value={view}
-          onChange={(next) => {
-            onViewChange(next === view ? (view === 'flat' ? 'tree' : 'flat') : next);
-          }}
-          hideLabels
-          options={[
-            { value: 'flat', label: t('working.fileList.viewFlat'), icon: <ListIcon /> },
-            { value: 'tree', label: t('working.fileList.viewTree'), icon: <TreeIcon /> },
-          ]}
-        />
+          <SegmentedControl<FileView>
+            label={t('working.fileList.view')}
+            value={view}
+            onChange={(next) => {
+              onViewChange(next === view ? (view === 'flat' ? 'tree' : 'flat') : next);
+            }}
+            hideLabels
+            options={[
+              { value: 'flat', label: t('working.fileList.viewFlat'), icon: <ListIcon /> },
+              { value: 'tree', label: t('working.fileList.viewTree'), icon: <TreeIcon /> },
+            ]}
+          />
+        </div>
       </div>
 
       {view === 'tree' &&

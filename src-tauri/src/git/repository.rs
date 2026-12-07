@@ -47,6 +47,10 @@ pub enum RepoOperation {
         target: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         sha: Option<String>,
+        #[serde(rename = "noCommit", skip_serializing_if = "std::ops::Not::not")]
+        no_commit: bool,
+        #[serde(rename = "pendingCommitCount", skip_serializing_if = "Option::is_none")]
+        pending_commit_count: Option<usize>,
     },
     Revert {
         source: String,
@@ -263,10 +267,20 @@ fn remotes(repo: &gix::Repository) -> Vec<Remote> {
 fn operation(repo: &gix::Repository, target: &str) -> RepoOperation {
     use gix::state::InProgress;
 
+    let git_dir = repo.git_dir();
+    if let Some(pick) = super::no_commit_pick::current(repo) {
+        let sha = short_sha(&pick.sha);
+        return RepoOperation::CherryPick {
+            source: sha.clone(),
+            target: target.to_owned(),
+            sha: Some(sha),
+            no_commit: true,
+            pending_commit_count: pick.pending_commit_count,
+        };
+    }
     let Some(state) = repo.state() else {
         return RepoOperation::None;
     };
-    let git_dir = repo.git_dir();
     match state {
         InProgress::Bisect => RepoOperation::Bisect,
         InProgress::Merge => operation_with_sha("merge", git_dir.join("MERGE_HEAD"), target),
@@ -310,6 +324,8 @@ fn operation_with_sha(kind: &str, path: PathBuf, target: &str) -> RepoOperation 
             source,
             target: target.to_owned(),
             sha,
+            no_commit: false,
+            pending_commit_count: None,
         },
         "revert" => RepoOperation::Revert {
             source,

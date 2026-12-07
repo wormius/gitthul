@@ -3,6 +3,7 @@
   flex: none;
   gap: var(--space-1);
   align-items: center;
+  min-width: 0;
 }
 
 .version {
@@ -11,6 +12,7 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .updateAvailable {
@@ -45,4 +47,15 @@
    pestañas: el gris de `--surface-hover` lo apagaría justo al apuntarlo. */
 .current:hover {
   background-color: var(--accent-hover);
+}
+
+/* La tira de pestañas absorbe la reducción; las acciones globales no se ocultan. */
+@media (max-width: 1000px) {
+  .group {
+    gap: 0;
+  }
+
+  .version {
+    padding-inline: var(--space-1);
+  }
 }

@@ -2,16 +2,21 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .label {
   color: var(--text-secondary);
-  font-size: var(--text-xs);
-  letter-spacing: var(--letter-spacing-wide);
-  text-transform: uppercase;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
 }
 
 .select {
+  min-width: 0;
+  max-width: 100%;
+  transition:
+    border-color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
   height: var(--control-height-md);
   padding: 0 var(--space-3);
   color: var(--text-primary);
@@ -29,5 +34,12 @@
 .select:disabled {
   cursor: not-allowed;
   background-image: var(--disabled-pattern);
-  opacity: var(--disabled-opacity);
+  color: var(--text-disabled);
+  background-color: var(--surface-raised);
+}
+
+.select:focus {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border-color: var(--border-accent);
 }

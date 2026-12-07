@@ -152,10 +152,10 @@
   z-index: var(--z-raised);
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   padding: var(--space-1) var(--space-3);
-  background-color: var(--surface-panel);
-  border-bottom: var(--border-width) solid var(--border-subtle);
+  background-color: var(--surface-header);
+  border-bottom: var(--border-width) solid var(--border-hairline);
 }
 
 .hunkRange {
@@ -247,6 +247,10 @@
 
 .surface:focus-within {
   outline: none;
+}
+
+.surface :global(.cm-content[contenteditable='false'] ~ .cm-cursorLayer) {
+  display: none;
 }
 
 /* A flex child with an automatic minimum grows beyond a short document. */

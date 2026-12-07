@@ -11,5 +11,5 @@
   font-variant-numeric: tabular-nums;
   background-color: var(--surface-sunken);
   border: var(--border-width) solid var(--border-subtle);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
 }

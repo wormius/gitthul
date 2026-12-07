@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 
 import styles from './IconButton.module.css';
 
-export type IconButtonVariant = 'primary' | 'secondary' | 'ghost';
+export type IconButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type IconButtonSize = 'sm' | 'md' | 'lg';
 
 interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> {

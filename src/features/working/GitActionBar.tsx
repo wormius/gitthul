@@ -28,9 +28,9 @@ interface ActionDef {
 }
 
 /**
- * Los nueve botones de la barra de acciones de GitWorking.
+ * Las ocho acciones directas de GitWorking.
  *
- * Desde F2.9 los nueve están habilitados. El formato es `BigActionButton` —el
+ * Su disponibilidad depende del contexto actual. El formato es `BigActionButton` —el
  * mismo cuadrado con icono grande de `RepoActionsBar`— con clic izquierdo para
  * la acción por defecto y clic derecho para un menú de alternativas.
  */

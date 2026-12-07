@@ -2,7 +2,7 @@
   width: 100%;
   height: calc(var(--space-3) / 2 + 2px);
   overflow: hidden;
-  background-color: var(--surface-sunken);
+  background-color: var(--border-subtle);
   border-radius: var(--radius-pill);
 }
 

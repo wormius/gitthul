@@ -657,6 +657,105 @@ describe.each([3, 200])('WIP con %s hunks', (count) => {
   );
 });
 
+it('ajusta el control de scroll cuando su contenido cambia de alto sin desplazarlo', async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        observers.set(element, this.callback);
+      }
+      unobserve(element: Element) {
+        observers.delete(element);
+      }
+      disconnect() {}
+    },
+  );
+  try {
+    const git = createMockGitPort({ latency: NO_LATENCY });
+    const path = 'src/design/roles.css';
+    useWorkingStore
+      .getState()
+      .setDiffOptions({ columns: 'unified', scope: 'hunks', content: 'diff' });
+    const { container } = render(
+      <PortsContext value={{ ...selectPorts(), git }}>
+        <I18nProvider initialLocale="es-MX">
+          <DiffViewer
+            repoId="gitthul"
+            diff={{ path, source: { kind: 'worktree' }, returnTo: null }}
+            actions={{} as WorkingActions}
+            status={null}
+            onClose={() => {}}
+          />
+        </I18nProvider>
+      </PortsContext>,
+    );
+    await screen.findByRole('textbox');
+    const scroller = container.querySelector(`.${styles.diffScroll}`)!;
+    const content = scroller.firstElementChild!;
+    let scrollHeight = 1000;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => scrollHeight },
+      clientHeight: { value: 250 },
+    });
+    const resize = observers.get(content)!;
+
+    act(() => resize([], {} as ResizeObserver));
+    expect(screen.getByRole('scrollbar')).toHaveStyle({ height: '25%' });
+
+    scrollHeight = 2000;
+    act(() => resize([], {} as ResizeObserver));
+    expect(screen.getByRole('scrollbar')).toHaveStyle({ height: '12.5%' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['file', 'hunks'] as const)(
+  'conserva el scroll si el foco desplaza una columna en el diff dividido (%s)',
+  async (scope) => {
+    const git = createMockGitPort({ latency: NO_LATENCY });
+    const path = 'src/design/roles.css';
+    useWorkingStore.getState().setDiffOptions({ columns: 'split', scope, content: 'diff' });
+    render(
+      <PortsContext value={{ ...selectPorts(), git }}>
+        <I18nProvider initialLocale="es-MX">
+          <DiffViewer
+            repoId="gitthul"
+            diff={{ path, source: { kind: 'worktree' }, returnTo: null }}
+            actions={{} as WorkingActions}
+            status={null}
+            onClose={() => {}}
+          />
+        </I18nProvider>
+      </PortsContext>,
+    );
+    const [left, right] = await screen.findAllByRole('textbox');
+    const view = EditorView.findFromDOM(right!)!;
+    const scroll =
+      scope === 'file'
+        ? view.scrollDOM
+        : view.scrollDOM.closest<HTMLElement>(`.${styles.diffScroll}`)!;
+    act(() => left!.focus());
+    scroll.scrollTop = 640;
+    const nativeFocus = right!.focus.bind(right);
+    const focus = vi.spyOn(right!, 'focus').mockImplementation((options) => {
+      // El motor declara preventScroll, pero aquí el foco desplaza el documento.
+      expect(options?.preventScroll).toBe(true);
+      nativeFocus(options);
+      scroll.scrollTop = 0;
+    });
+
+    fireEvent.mouseDown(right!.querySelector('.cm-line')!, { button: 0 });
+
+    expect(focus).toHaveBeenCalledOnce();
+    expect(right).toHaveFocus();
+    expect(scroll.scrollTop).toBe(640);
+    focus.mockRestore();
+  },
+);
+
 it.each([false, true])(
   'conserva el editor durante un refresco de status (contenido cambiado: %s)',
   async (changed) => {
@@ -1280,7 +1379,7 @@ it.each([
   [{ kind: 'index' }, 'unified', 'hunks', 'diff'],
   [{ kind: 'commit', sha: 'commit' }, 'split', 'file', 'file'],
 ] as const)(
-  'copia texto desde el menú y teclado en %j %s %s %s',
+  'oculta el cursor de escritura y permite copiar texto en %j %s %s %s',
   async (source, columns, scope, content) => {
     const git = createMockGitPort({ latency: NO_LATENCY });
     const path = 'src/design/roles.css';
@@ -1314,6 +1413,12 @@ it.each([
     const editors = await screen.findAllByRole('textbox');
     const editor = editors.at(-1)!;
     const view = EditorView.findFromDOM(editor)!;
+    act(() => view.focus());
+    expect(editor).toHaveFocus();
+    for (const surface of editors) {
+      const scroller = EditorView.findFromDOM(surface)!.scrollDOM;
+      expect(scroller.querySelector('.cm-cursorLayer')).toHaveStyle({ display: 'none' });
+    }
     act(() => view.dispatch({ selection: { anchor: 2, head: 7 } }));
     const selected = view.state.sliceDoc(2, 7);
     fireEvent.contextMenu(editor);

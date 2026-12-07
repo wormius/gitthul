@@ -21,8 +21,7 @@ import {
   worktreeMenu,
   type MenuBuildContext,
 } from './contextMenus';
-import type { DragRef } from './integration';
-import { integrationOffer } from './integration';
+import { canDropReference, type DragRef } from './integration';
 import { RefIcon } from './RefIcon';
 import { RefList } from './RefList';
 import { RefRow } from './RefRow';
@@ -96,8 +95,7 @@ export function RefPanel({
    * de integración — F2.7.
    */
   const handleDrop = (source: DragRef, target: DragRef) => {
-    if (headBranch === null) return;
-    if (integrationOffer(source, target) === null) return;
+    if (!canDropReference(source, target, headBranch)) return;
 
     openActionPreview({ kind: 'merge', source, target, headBranch });
   };

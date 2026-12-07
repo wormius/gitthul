@@ -12,6 +12,8 @@ interface ConfirmDialogProps {
   /** Qué se pierde exactamente. Obligatorio en lo destructivo — invariante 2. */
   description?: string;
   confirmLabel: string;
+  /** Only destructive operations use danger; restoration and previews stay primary. */
+  confirmVariant?: 'primary' | 'danger';
   /** Casillas o avisos propios de esta confirmación. */
   children?: ReactNode;
   onConfirm: () => void;
@@ -33,6 +35,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  confirmVariant = 'primary',
   children,
   onConfirm,
   onCancel,
@@ -54,7 +57,7 @@ export function ConfirmDialog({
           <Button disabled={busy} onClick={onCancel}>
             {t('working.dialog.cancel')}
           </Button>
-          <Button disabled={busy} variant="primary" onClick={onConfirm}>
+          <Button disabled={busy} variant={confirmVariant} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </>

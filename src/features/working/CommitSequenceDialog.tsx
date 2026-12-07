@@ -11,6 +11,7 @@ import type { GitQuery } from '@core/ports/GitPort';
 import { useI18n } from '@i18n/useI18n';
 import { Banner } from '@ui/Banner';
 import { Button } from '@ui/Button';
+import { Checkbox } from '@ui/Checkbox';
 import { Dialog } from '@ui/Dialog';
 import { Radio } from '@ui/Radio';
 import { Spinner } from '@ui/Spinner';
@@ -33,6 +34,7 @@ interface CommitSequenceDialogProps {
     shas: readonly Sha[],
     precondition: CommitSequencePrecondition,
     mainline?: number,
+    noCommit?: true,
   ) => void;
   onCancel: () => void;
 }
@@ -51,6 +53,7 @@ export function CommitSequenceDialog({
   const { t } = useI18n();
   const { git } = usePorts();
   const [mainline, setMainline] = useState<number | null>(null);
+  const [noCommit, setNoCommit] = useState(false);
 
   const load = useCallback(
     async (query: GitQuery): Promise<SequenceDetails> => {
@@ -74,9 +77,14 @@ export function CommitSequenceDialog({
 
   const details = useAsyncData(load);
   const count = shas.length;
+  const applyWithoutCommit = kind === 'cherryPick' && noCommit;
   const title = t(`working.dialog.${kind}.title`, { count, branch });
-  const description = t(`working.dialog.${kind}.description`, { count, branch });
-  const confirmLabel = t(`working.dialog.${kind}.confirm`, { count, branch });
+  const description = applyWithoutCommit
+    ? t('working.dialog.cherryPick.noCommitDescription')
+    : t(`working.dialog.${kind}.description`, { count, branch });
+  const confirmLabel = applyWithoutCommit
+    ? t('working.dialog.cherryPick.noCommitConfirm')
+    : t(`working.dialog.${kind}.confirm`, { count, branch });
   const containsMerge =
     details.status === 'ready' && details.data.commits.some((commit) => isMerge(commit));
   const merge =
@@ -105,7 +113,12 @@ export function CommitSequenceDialog({
             disabled={!canConfirm}
             onClick={() => {
               if (!canConfirm) return;
-              onConfirm(shas, precondition, mainline ?? undefined);
+              const parent = mainline ?? undefined;
+              if (applyWithoutCommit) {
+                onConfirm(shas, precondition, parent, true);
+              } else {
+                onConfirm(shas, precondition, parent);
+              }
             }}
           >
             {confirmLabel}
@@ -159,6 +172,17 @@ export function CommitSequenceDialog({
             })}
           </div>
         </fieldset>
+      )}
+
+      {kind === 'cherryPick' && details.status === 'ready' && !unsupportedSequence && (
+        <Checkbox
+          className={merge === undefined ? undefined : styles.afterMainline}
+          label={t('working.dialog.cherryPick.noCommit')}
+          checked={noCommit}
+          onChange={(event) => {
+            setNoCommit(event.target.checked);
+          }}
+        />
       )}
     </Dialog>
   );

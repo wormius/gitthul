@@ -4,7 +4,7 @@ import { useI18n } from '@i18n/useI18n';
 import { Floating } from '@ui/Floating';
 
 import type { DragRef } from './integration';
-import { RefLabel } from './RefLabel';
+import { RefLabel, RefLabelDropTarget } from './RefLabel';
 import { collapseRefLabels, type RefLabelItem } from './refs';
 import styles from './RefLabelCluster.module.css';
 
@@ -14,6 +14,8 @@ interface RefLabelClusterProps {
   visible?: number;
   /** Envuelve cada etiqueta con su menú contextual. */
   wrap: (item: RefLabelItem, label: ReactNode) => ReactNode;
+  /** Conector del grafo, que también forma parte de la suelta cuando hay un solo destino. */
+  connector?: ReactNode;
   /** Activa arrastre y suelta en la visible y en todas las desplegadas. */
   onReferenceDrop?: (source: DragRef, target: DragRef) => void;
   /** Doble clic en una rama visible o desplegada ejecuta su checkout tipado. */
@@ -41,6 +43,7 @@ export function RefLabelCluster({
   items,
   visible = 1,
   wrap,
+  connector,
   onReferenceDrop,
   onReferenceActivate,
 }: RefLabelClusterProps) {
@@ -51,6 +54,7 @@ export function RefLabelCluster({
 
   const { shown, hidden } = collapseRefLabels(items, visible);
   const anchorKey = shown[0]?.key;
+  const singleTarget = items.length === 1 && onReferenceDrop !== undefined;
 
   if (items.length === 0) return null;
 
@@ -80,19 +84,28 @@ export function RefLabelCluster({
       name: item.refName,
       ref: (item.local ?? item.remote ?? item.tag)?.id,
     };
-    const label =
+    const label = wrap(
+      item,
+      <RefLabel
+        item={item}
+        drag={onReferenceDrop === undefined ? undefined : target}
+        onDoubleClick={() => onReferenceActivate?.(item)}
+      />,
+    );
+    const slot =
       onReferenceDrop === undefined ? (
-        <RefLabel item={item} onDoubleClick={() => onReferenceActivate?.(item)} />
+        label
       ) : (
-        <RefLabel
-          item={item}
-          drag={target}
+        <RefLabelDropTarget
+          target={target}
           onDrop={(source) => {
             onReferenceDrop(source, target);
             setOpen(false);
           }}
-          onDoubleClick={() => onReferenceActivate?.(item)}
-        />
+        >
+          {label}
+          {singleTarget && connector}
+        </RefLabelDropTarget>
       );
 
     return (
@@ -105,56 +118,59 @@ export function RefLabelCluster({
         onDragEnter={reveal}
         onDragLeave={scheduleClose}
       >
-        {wrap(item, label)}
+        {slot}
       </span>
     );
   };
 
   return (
-    <span className={styles.cluster}>
-      {shown.map(renderItem)}
+    <>
+      <span className={[styles.cluster, singleTarget ? styles.singleTarget : ''].join(' ')}>
+        {shown.map(renderItem)}
 
-      {hidden.length > 0 && (
-        <>
-          <button
-            type="button"
-            className={styles.more}
-            aria-expanded={open}
-            aria-label={t('working.refLabel.more', { count: hidden.length })}
-            onMouseEnter={reveal}
-            onMouseLeave={scheduleClose}
-            onFocus={reveal}
-            onBlur={scheduleClose}
-            onClick={() => {
-              setOpen((current) => !current);
-            }}
-            onDragEnter={reveal}
-            onDragLeave={scheduleClose}
-          >
-            +{hidden.length}
-          </button>
-
-          {open && anchor && (
-            <Floating
-              anchor={anchor}
-              side="bottom"
-              align="start"
-              onMouseEnter={cancelClose}
+        {hidden.length > 0 && (
+          <>
+            <button
+              type="button"
+              className={styles.more}
+              aria-expanded={open}
+              aria-label={t('working.refLabel.more', { count: hidden.length })}
+              onMouseEnter={reveal}
               onMouseLeave={scheduleClose}
-              onDragEnter={cancelClose}
-              onDragLeave={(event) => {
-                if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-
-                scheduleClose();
+              onFocus={reveal}
+              onBlur={scheduleClose}
+              onClick={() => {
+                setOpen((current) => !current);
               }}
+              onDragEnter={reveal}
+              onDragLeave={scheduleClose}
             >
-              <span className={styles.list} role="group" aria-label={t('working.refLabel.group')}>
-                {hidden.map(renderItem)}
-              </span>
-            </Floating>
-          )}
-        </>
-      )}
-    </span>
+              +{hidden.length}
+            </button>
+
+            {open && anchor && (
+              <Floating
+                anchor={anchor}
+                side="bottom"
+                align="start"
+                onMouseEnter={cancelClose}
+                onMouseLeave={scheduleClose}
+                onDragEnter={cancelClose}
+                onDragLeave={(event) => {
+                  if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+
+                  scheduleClose();
+                }}
+              >
+                <span className={styles.list} role="group" aria-label={t('working.refLabel.group')}>
+                  {hidden.map(renderItem)}
+                </span>
+              </Floating>
+            )}
+          </>
+        )}
+      </span>
+      {!singleTarget && connector}
+    </>
   );
 }

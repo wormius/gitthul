@@ -9,10 +9,8 @@ interface SettingsSectionProps {
   /**
    * Medida ancha, para secciones con vistas previas.
    *
-   * Las seis secciones de formulario se leen mejor estrechas —`54rem`, la medida
-   * que salió de probar F4.1 en una ventana panorámica—, pero Apariencia enseña
-   * maquetas y ocho chips de tema, y con esa medida los chips salían de dos en
-   * dos.
+   * Los formularios conservan una medida legible. Apariencia puede aprovechar
+   * más ancho para comparar paletas, densidades y fuentes sin ocultar opciones.
    */
   wide?: boolean;
 }

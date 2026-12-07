@@ -4,6 +4,9 @@
 .group {
   display: inline-flex;
   align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  gap: var(--space-1);
   padding: var(--space-1);
   background-color: var(--surface-sunken);
   border: var(--border-width) solid var(--border-subtle);
@@ -20,22 +23,28 @@
   font-family: inherit;
   font-size: var(--text-sm);
   background-color: transparent;
-  border: none;
+  border: var(--border-width) solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition:
+    color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
 }
 
 .segment:hover {
   color: var(--text-primary);
+  background-color: var(--surface-hover);
 }
 
 .selected {
   color: var(--text-on-accent);
   background-color: var(--accent);
+  border-color: var(--border-accent);
 }
 
 .selected:hover {
   color: var(--text-on-accent);
+  background-color: var(--accent-hover);
 }
 
 /* Sin rótulo, el segmento es cuadrado: el mismo relleno a los cuatro lados para

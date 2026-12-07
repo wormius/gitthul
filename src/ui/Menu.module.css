@@ -38,7 +38,7 @@
 .separator {
   height: var(--border-width);
   margin: var(--space-1) var(--space-2);
-  background-color: var(--border-subtle);
+  background-color: var(--border-hairline);
 }
 
 .button {
@@ -143,4 +143,14 @@
   width: var(--icon-sm);
   height: var(--icon-sm);
   color: var(--text-secondary);
+}
+
+.button:active:not(:disabled) {
+  background-color: var(--surface-active);
+}
+
+.danger:hover:not(:disabled),
+.danger:active:not(:disabled),
+.danger:focus-visible {
+  background-color: var(--surface-danger);
 }

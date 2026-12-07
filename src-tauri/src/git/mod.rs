@@ -22,6 +22,7 @@ mod ignore;
 mod ignore_tests;
 mod integration;
 mod network;
+mod no_commit_pick;
 mod operation;
 mod preview;
 pub(crate) mod recovery;
@@ -1341,7 +1342,7 @@ pub async fn git_read_tree(
 pub async fn git_read_file_history(
     id: String,
     path: String,
-) -> Result<Vec<history::Commit>, GitCommandError> {
+) -> Result<Vec<files::FileHistoryEntry>, GitCommandError> {
     let repository = existing_repository(&id)?;
     let error_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || files::read_history(&repository, &path))
@@ -1512,19 +1513,13 @@ pub async fn git_merge(
         let _guard = repository_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let before =
-            undo_checkpoint::Checkpoint::capture_merge(&repository, precondition.source_oid())
-                .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
-        let result = with_prepared_checkpoint(
+        let result = merge_with_checkpoint(
             &repository_id,
             &repository,
             &undo,
-            "undo.merge",
-            before,
-            || {
-                integration::merge(&repository, &source, &options, &precondition)
-                    .map_err(map_integration_error)
-            },
+            &source,
+            &options,
+            &precondition,
         );
         resolutions.clear_repository(&repository_id);
         result
@@ -1534,6 +1529,90 @@ pub async fn git_merge(
         GitCommandError::internal("La fusión se interrumpió")
             .with_diagnostic(diagnostics::Diagnostic::task("git_merge.task", &error))
     })?;
+    result
+}
+
+fn merge_with_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    source: &str,
+    options: &integration::MergeOptions,
+    precondition: &integration::IntegrationPrecondition,
+) -> Result<Repository, GitCommandError> {
+    const LABEL: &str = "undo.merge";
+    use undo_checkpoint::Checkpoint;
+
+    let merge = || {
+        integration::merge(repository, source, options, precondition).map_err(map_integration_error)
+    };
+    let checkout_target = || {
+        integration::merge_checkout_target(repository, source, precondition)
+            .map_err(map_integration_error)
+    };
+    let branch = if options.checkout_target {
+        checkout_target()?
+    } else {
+        None
+    };
+    let Some(branch) = branch else {
+        let before = Checkpoint::capture_merge(repository, precondition.source_oid())
+            .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+        return with_prepared_checkpoint(id, repository, undo, LABEL, before, merge);
+    };
+
+    let check_worktree = || {
+        let worktrees = refs::read_worktrees(repository).map_err(|error| {
+            GitCommandError::new("unknown", json!({})).with_diagnostic(refs_write_diagnostic(error))
+        })?;
+        if let Some(taken) = worktrees.iter().find(|worktree| worktree.branch == branch) {
+            return Err(GitCommandError::new(
+                "worktree.branchInUse",
+                json!({ "branch": branch, "path": taken.path }),
+            ));
+        }
+        Ok(())
+    };
+    check_worktree()?;
+    // Both writes belong to one undo step. The merge runs in a different tree
+    // from the one we're capturing, so the normal merge-only scope is unsafe.
+    let before = Checkpoint::capture(
+        repository,
+        &[
+            precondition.target_oid().to_owned(),
+            precondition.source_oid().to_owned(),
+        ],
+    )
+    .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    let revalidate = checkout_target().and_then(|current_target| {
+        if current_target != Some(branch) {
+            return Err(GitCommandError::new("ref.stale", json!({ "ref": branch })));
+        }
+        check_worktree()
+    });
+    if let Err(error) = revalidate {
+        let _ = before.recovery_complete_preview();
+        return Err(error);
+    }
+    before
+        .recovery_set_label(LABEL)
+        .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    let target = ref_write::RefTarget::Branch {
+        name: branch.to_owned(),
+    };
+    let checkout_options = ref_write::CheckoutOptions::integration_target(
+        source,
+        precondition.source_oid(),
+        precondition.target_oid(),
+    );
+    if let Err(error) = ref_write::checkout(repository, &target, &checkout_options) {
+        finish_checkout_checkpoint(id, repository, undo, before, LABEL, Some(&error))
+            .map_err(|error| map_checkout_error(error, branch))?;
+        return Err(map_checkout_error(error, branch));
+    }
+    let result = merge();
+    finish_checkout_checkpoint(id, repository, undo, before, LABEL, None)
+        .map_err(|error| map_checkout_error(error, branch))?;
     result
 }
 
@@ -1581,6 +1660,7 @@ pub async fn git_cherry_pick(
     shas: Vec<String>,
     precondition: integration::CommitSequencePrecondition,
     mainline: Option<usize>,
+    no_commit: Option<bool>,
     locks: State<'_, GitWriteLocks>,
 ) -> Result<Repository, GitCommandError> {
     let repository = existing_repository(&id)?;
@@ -1592,16 +1672,14 @@ pub async fn git_cherry_pick(
         let _guard = repository_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let result = with_checkpoint(
+        let result = cherry_pick_with_checkpoint(
             &repository_id,
             &repository,
             &undo,
-            "undo.cherryPick",
             &shas,
-            || {
-                integration::cherry_pick(&repository, &shas, &precondition, mainline)
-                    .map_err(map_integration_error)
-            },
+            &precondition,
+            mainline,
+            no_commit.unwrap_or_default(),
         );
         resolutions.clear_repository(&repository_id);
         result
@@ -1613,6 +1691,98 @@ pub async fn git_cherry_pick(
         )
     })?;
     result
+}
+
+fn cherry_pick_with_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    shas: &[String],
+    precondition: &integration::CommitSequencePrecondition,
+    mainline: Option<usize>,
+    no_commit: bool,
+) -> Result<Repository, GitCommandError> {
+    use std::time::Instant;
+
+    const LABEL: &str = "undo.cherryPick";
+    if !no_commit {
+        return with_checkpoint(id, repository, undo, LABEL, shas, || {
+            integration::cherry_pick(repository, shas, precondition, mainline, false)
+                .map_err(map_integration_error)
+        });
+    }
+    let started = Instant::now();
+    let shas = integration::verify_sequence(repository, shas, precondition, mainline)
+        .map_err(map_integration_error)?;
+    let before_started = Instant::now();
+    let before =
+        undo_checkpoint::Checkpoint::prepare_cherry_pick(repository, &shas, mainline, true)
+            .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    let before_time = before_started.elapsed();
+    let mut execution_time = Duration::ZERO;
+    let (route, after_time, result) = if let Some(before) = before {
+        let route = if before.has_worktree_scope() {
+            "scoped"
+        } else {
+            "full"
+        };
+        let operation_started = Instant::now();
+        let result = with_prepared_checkpoint(id, repository, undo, LABEL, before, || {
+            let execution_started = Instant::now();
+            let result = integration::sequence_target(repository, precondition)
+                .and_then(|_| {
+                    integration::cherry_pick_staged(repository, shas, precondition, mainline)
+                })
+                .map_err(map_integration_error);
+            execution_time = execution_started.elapsed();
+            result
+        });
+        (
+            route,
+            operation_started.elapsed().saturating_sub(execution_time),
+            result,
+        )
+    } else {
+        let result = integration::sequence_target(repository, precondition)
+            .map(|(repository, _)| repository)
+            .map_err(map_integration_error);
+        ("no-op", Duration::ZERO, result)
+    };
+    let capture_time = if route == "no-op" {
+        Duration::ZERO
+    } else {
+        before_time + after_time
+    };
+    log_cherry_pick_performance(
+        "start",
+        route,
+        capture_time,
+        execution_time,
+        started.elapsed(),
+    );
+    result
+}
+
+fn log_cherry_pick_performance(
+    action: &'static str,
+    route: &'static str,
+    capture: Duration,
+    execution: Duration,
+    total: Duration,
+) {
+    crate::logging::native_with_context(
+        "debug",
+        "git.cherryPick.performance",
+        "Tiempos de cherry-pick sin commit",
+        None,
+        Some(json!({
+            "action": action,
+            "route": route,
+            "captureMs": capture.as_millis() as u64,
+            "executionMs": execution.as_millis() as u64,
+            "totalMs": total.as_millis() as u64,
+        })),
+    );
 }
 
 #[tauri::command]
@@ -2438,6 +2608,7 @@ fn map_create_branch_error(error: ref_write::WriteRefError, branch: &str) -> Git
         ref_write::WriteRefError::InvalidTagName
         | ref_write::WriteRefError::TagIdentityMissing
         | ref_write::WriteRefError::DirtyTree(_)
+        | ref_write::WriteRefError::AutoStashBlocked { .. }
         | ref_write::WriteRefError::RestoreFailed { .. }
         | ref_write::WriteRefError::Stale
         | ref_write::WriteRefError::CurrentBranch
@@ -2596,6 +2767,7 @@ fn map_create_tag_error(error: ref_write::WriteRefError, tag: &str) -> GitComman
         ref_write::WriteRefError::InvalidBranchName
         | ref_write::WriteRefError::DirtyTree(_)
         | ref_write::WriteRefError::CheckoutBlocked
+        | ref_write::WriteRefError::AutoStashBlocked { .. }
         | ref_write::WriteRefError::RestoreFailed { .. }
         | ref_write::WriteRefError::Stale
         | ref_write::WriteRefError::CurrentBranch
@@ -2640,33 +2812,15 @@ pub async fn git_checkout(
                     // El árbol cambió fuera de GitThul entre la selección de la
                     // estrategia y la escritura. Aún no se ha mutado nada: toma
                     // ahora el checkpoint fuerte y reintenta con auto-stash.
-                    let checkpoint =
-                        undo_checkpoint::Checkpoint::capture_checkout(&repository, &target)
-                            .map_err(|error| {
-                                ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("No se pudo crear el punto de recuperación: {error:?}")))
-                                })?;
-                    checkpoint.recovery_set_label("undo.checkoutState").map_err(|_| {
-                        ref_write::WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
-                    })?;
-                    let result = ref_write::checkout(&repository, &target, &options);
-                    let after = undo_checkpoint::Checkpoint::after(&repository, &checkpoint)
-                        .map_err(|error| {
-                            ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("La copia previa permanece en el almacén de recuperación de GitThul: {error:?}")))
-                            })?;
-                    undo.remember_checkpoint(
+                    checkout_with_checkpoint(
                         &repository_id,
-                        checkpoint,
-                        after,
-                        "undo.checkoutState",
-                    );
-                    result?;
-                    return refs::read(&repository).map_err(|error| match error {
-                        refs::ReadRefsError::InvalidEncoding => {
-                            ref_write::WriteRefError::GitFailed(
-                                "El nombre de una referencia no es UTF-8".to_owned(),
-                            )
-                        }
-                        error => ref_write::WriteRefError::GitFailed(error.to_string()),
+                        &repository,
+                        &undo,
+                        &target,
+                        &options,
+                    )?;
+                    return refs::read(&repository).map_err(|error| {
+                        ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error))
                     });
                 }
                 let after = undo::checkout_snapshot(&repository).ok_or_else(|| {
@@ -2690,27 +2844,82 @@ pub async fn git_checkout(
                 undo.remember_checkout(&repository_id, before, after);
             }
             ref_write::CheckoutUndoStrategy::Checkpoint => {
-                let before = undo_checkpoint::Checkpoint::capture_checkout(&repository, &target)
-                    .map_err(|error| {
-                        ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("No se pudo crear el punto de recuperación: {error:?}")))
-                        })?;
-                before.recovery_set_label("undo.checkoutState").map_err(|_| {
-                    ref_write::WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
-                })?;
-                let result = ref_write::checkout(&repository, &target, &options);
-                let after =
-                    undo_checkpoint::Checkpoint::after(&repository, &before).map_err(|error| {
-                        ref_write::WriteRefError::Diagnostic(diagnostics::Diagnostic::new("write.recovery", format!("La copia previa permanece en el almacén de recuperación de GitThul: {error:?}")))
-                        })?;
-                undo.remember_checkpoint(&repository_id, before, after, "undo.checkoutState");
-                result?;
+                checkout_with_checkpoint(&repository_id, &repository, &undo, &target, &options)?;
             }
         }
-        refs::read(&repository).map_err(|error| ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error)))
+        refs::read(&repository)
+            .map_err(|error| ref_write::WriteRefError::Diagnostic(refs_write_diagnostic(error)))
     })
     .await
-    .map_err(|error| GitCommandError::internal("El cambio de referencia se interrumpió").with_diagnostic(diagnostics::Diagnostic::task("git_checkout.task", &error)))?;
+    .map_err(|error| {
+        GitCommandError::internal("El cambio de referencia se interrumpió")
+            .with_diagnostic(diagnostics::Diagnostic::task("git_checkout.task", &error))
+    })?;
     result.map_err(|error| map_checkout_error(error, &label))
+}
+
+fn checkout_with_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    target: &ref_write::RefTarget,
+    options: &ref_write::CheckoutOptions,
+) -> Result<(), ref_write::WriteRefError> {
+    use ref_write::WriteRefError;
+    use undo_checkpoint::Checkpoint;
+
+    let label = "undo.checkoutState";
+    let before = Checkpoint::capture_checkout(repository, target).map_err(|error| {
+        WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+            "write.recovery",
+            format!("No se pudo crear el punto de recuperación: {error:?}"),
+        ))
+    })?;
+    before.recovery_set_label(label).map_err(|_| {
+        WriteRefError::GitFailed("No se pudo guardar el punto de recuperación".to_owned())
+    })?;
+    let result = ref_write::checkout(repository, target, options);
+    finish_checkout_checkpoint(id, repository, undo, before, label, result.as_ref().err())?;
+    result
+}
+
+fn finish_checkout_checkpoint(
+    id: &str,
+    repository: &std::path::Path,
+    undo: &undo::UndoStacks,
+    before: Arc<undo_checkpoint::Checkpoint>,
+    label: &'static str,
+    checkout_error: Option<&ref_write::WriteRefError>,
+) -> Result<(), ref_write::WriteRefError> {
+    use ref_write::WriteRefError;
+    use undo_checkpoint::Checkpoint;
+
+    let after = Checkpoint::after(repository, &before).map_err(|error| {
+        WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+            "write.recovery",
+            format!(
+                "La copia previa permanece en el almacén de recuperación de GitThul: {error:?}"
+            ),
+        ))
+    })?;
+    if let Some(WriteRefError::AutoStashBlocked { stash }) = checkout_error {
+        // A second stash apply can hit the same filters that prevented the
+        // initial cleanup. The checkpoint restores the saved bytes and index.
+        if let Err(error) =
+            Checkpoint::restore_blocked_checkout(repository, &before, &after, stash.as_deref())
+        {
+            return Err(WriteRefError::Diagnostic(diagnostics::Diagnostic::new(
+                "checkout.rollbackAutoStash",
+                format!(
+                    "La copia previa permanece en el almacén de recuperación de GitThul: {error:?}"
+                ),
+            )));
+        }
+        let _ = Checkpoint::recovery_complete_pair(&before, &after, label);
+    } else {
+        undo.remember_checkpoint(id, before, after, label);
+    }
+    Ok(())
 }
 
 fn map_checkout_error(error: ref_write::WriteRefError, label: &str) -> GitCommandError {
@@ -2724,6 +2933,9 @@ fn map_checkout_error(error: ref_write::WriteRefError, label: &str) -> GitComman
         ),
         ref_write::WriteRefError::CheckoutBlocked => {
             GitCommandError::new("branch.checkoutBlocked", json!({ "branch": label }))
+        }
+        ref_write::WriteRefError::AutoStashBlocked { .. } => {
+            GitCommandError::new("checkout.autoStashBlocked", json!({ "branch": label }))
         }
         ref_write::WriteRefError::RestoreFailed { output, count } => GitCommandError::git(
             "checkout.restoreFailed",
@@ -3194,7 +3406,7 @@ pub async fn git_resolve_conflict(
     run_resolve_write(
         id,
         locks.inner().clone(),
-        Some(vec![path.clone()]),
+        vec![path.clone()],
         move |repository, id, snapshots| {
             resolve::content_checked_encoded(
                 repository,
@@ -3205,11 +3417,9 @@ pub async fn git_resolve_conflict(
                 encoding.as_deref(),
                 snapshots,
             )
-            .map(|_| None)
         },
     )
     .await
-    .map(|result| result.status)
 }
 
 #[tauri::command]
@@ -3221,13 +3431,10 @@ pub async fn git_mark_conflict_resolved(
     run_resolve_write(
         id,
         locks.inner().clone(),
-        Some(vec![path.clone()]),
-        move |repository, id, snapshots| {
-            resolve::mark(repository, id, &path, snapshots).map(|_| None)
-        },
+        vec![path.clone()],
+        move |repository, id, snapshots| resolve::mark(repository, id, &path, snapshots),
     )
     .await
-    .map(|result| result.status)
 }
 
 #[tauri::command]
@@ -3239,13 +3446,10 @@ pub async fn git_mark_conflicts_resolved(
     run_resolve_write(
         id,
         locks.inner().clone(),
-        Some(paths.clone()),
-        move |repository, id, snapshots| {
-            resolve::mark_many(repository, id, &paths, snapshots).map(|_| None)
-        },
+        paths.clone(),
+        move |repository, id, snapshots| resolve::mark_many(repository, id, &paths, snapshots),
     )
     .await
-    .map(|result| result.status)
 }
 
 #[tauri::command]
@@ -3257,13 +3461,10 @@ pub async fn git_unresolve_conflict(
     run_resolve_write(
         id,
         locks.inner().clone(),
-        Some(vec![path.clone()]),
-        move |repository, id, snapshots| {
-            resolve::unresolve(repository, id, &path, snapshots).map(|_| None)
-        },
+        vec![path.clone()],
+        move |repository, id, snapshots| resolve::unresolve(repository, id, &path, snapshots),
     )
     .await
-    .map(|result| result.status)
 }
 
 #[tauri::command]
@@ -3276,13 +3477,10 @@ pub async fn git_keep_side(
     run_resolve_write(
         id,
         locks.inner().clone(),
-        Some(vec![path.clone()]),
-        move |repository, id, snapshots| {
-            resolve::keep_side(repository, id, &path, side, snapshots).map(|_| None)
-        },
+        vec![path.clone()],
+        move |repository, id, snapshots| resolve::keep_side(repository, id, &path, side, snapshots),
     )
     .await
-    .map(|result| result.status)
 }
 
 #[derive(Serialize)]
@@ -3296,17 +3494,7 @@ pub async fn git_auto_resolve(
     id: String,
     locks: State<'_, GitWriteLocks>,
 ) -> Result<AutoResolveResult, GitCommandError> {
-    let result = run_resolve_write(
-        id,
-        locks.inner().clone(),
-        None,
-        move |repository, id, snapshots| resolve::auto(repository, id, snapshots).map(Some),
-    )
-    .await?;
-    Ok(AutoResolveResult {
-        resolved: result.resolved.unwrap_or_default(),
-        status: result.status,
-    })
+    run_resolution(id, locks.inner().clone(), auto_resolve_with_recovery).await
 }
 
 #[tauri::command]
@@ -3703,23 +3891,97 @@ fn map_local_write_error(error: write::WriteError, id: &str) -> GitCommandError 
     }
 }
 
-struct ResolveWriteResult {
-    resolved: Option<Vec<resolve::Resolution>>,
-    status: status::WorkingStatus,
-}
-
 async fn run_resolve_write<F>(
     id: String,
     locks: GitWriteLocks,
-    paths: Option<Vec<String>>,
+    paths: Vec<String>,
     operation: F,
-) -> Result<ResolveWriteResult, GitCommandError>
+) -> Result<status::WorkingStatus, GitCommandError>
 where
     F: FnOnce(
             &std::path::Path,
             &str,
             &resolve::ResolutionSnapshots,
-        ) -> Result<Option<Vec<resolve::Resolution>>, resolve::ResolveError>
+        ) -> Result<(), resolve::ResolveError>
+        + Send
+        + 'static,
+{
+    run_resolution(id, locks, move |path, id, undo, snapshots| {
+        with_resolve_checkpoint(path, id, undo, paths.into_iter().collect(), || {
+            operation(path, id, snapshots).map_err(map_resolve_error)?;
+            read_resolve_status(path)
+        })
+    })
+    .await
+}
+
+fn auto_resolve_with_recovery(
+    path: &std::path::Path,
+    id: &str,
+    undo: &undo::UndoStacks,
+    snapshots: &resolve::ResolutionSnapshots,
+) -> Result<AutoResolveResult, GitCommandError> {
+    let planned = resolve::prepare_auto(path).map_err(map_resolve_error)?;
+    if planned.is_empty() {
+        return Ok(AutoResolveResult {
+            resolved: Vec::new(),
+            status: read_resolve_status(path)?,
+        });
+    }
+
+    let selected = planned
+        .iter()
+        .map(|candidate| candidate.path.clone())
+        .collect();
+    with_resolve_checkpoint(path, id, undo, selected, || {
+        let resolved =
+            resolve::apply_auto(path, id, snapshots, planned).map_err(map_resolve_error)?;
+        Ok(AutoResolveResult {
+            resolved,
+            status: read_resolve_status(path)?,
+        })
+    })
+}
+
+fn with_resolve_checkpoint<T>(
+    path: &std::path::Path,
+    id: &str,
+    undo: &undo::UndoStacks,
+    selected: std::collections::BTreeSet<String>,
+    operation: impl FnOnce() -> Result<T, GitCommandError>,
+) -> Result<T, GitCommandError> {
+    let before = undo_checkpoint::Checkpoint::capture_selected(path, selected)
+        .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
+    with_prepared_checkpoint(id, path, undo, "undo.resolve", before, operation)
+}
+
+fn read_resolve_status(path: &std::path::Path) -> Result<status::WorkingStatus, GitCommandError> {
+    status::read(path)
+        .map_err(|error| match error {
+            status::ReadStatusError::InvalidPathEncoding => {
+                resolve::ResolveError::InvalidPathEncoding
+            }
+            status::ReadStatusError::MalformedOutput => resolve::ResolveError::GitFailed,
+            status::ReadStatusError::Diagnostic(diagnostic) => {
+                resolve::ResolveError::Diagnostic(diagnostic)
+            }
+        })
+        .map_err(map_resolve_error)
+}
+
+async fn run_resolution<T, F>(
+    id: String,
+    locks: GitWriteLocks,
+    operation: F,
+) -> Result<T, GitCommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(
+            &std::path::Path,
+            &str,
+            &undo::UndoStacks,
+            &resolve::ResolutionSnapshots,
+        ) -> Result<T, GitCommandError>
         + Send
         + 'static,
 {
@@ -3732,29 +3994,7 @@ where
         let _guard = repository_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let selected = match paths {
-            Some(paths) => paths.into_iter().collect(),
-            None => undo_checkpoint::conflicted_paths(&path)
-                .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?,
-        };
-        let before = undo_checkpoint::Checkpoint::capture_selected(&path, selected)
-            .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
-        with_prepared_checkpoint(&repository_id, &path, &undo, "undo.resolve", before, || {
-            let resolved =
-                operation(&path, &repository_id, &snapshots).map_err(map_resolve_error)?;
-            let status = status::read(&path)
-                .map_err(|error| match error {
-                    status::ReadStatusError::InvalidPathEncoding => {
-                        resolve::ResolveError::InvalidPathEncoding
-                    }
-                    status::ReadStatusError::MalformedOutput => resolve::ResolveError::GitFailed,
-                    status::ReadStatusError::Diagnostic(diagnostic) => {
-                        resolve::ResolveError::Diagnostic(diagnostic)
-                    }
-                })
-                .map_err(map_resolve_error)?;
-            Ok(ResolveWriteResult { resolved, status })
-        })
+        operation(&path, &repository_id, &undo, &snapshots)
     })
     .await
     .map_err(|error| {
@@ -3844,9 +4084,18 @@ fn operation_with_recovery(
     undo: &undo::UndoStacks,
     action: OperationAction,
 ) -> Result<Repository, GitCommandError> {
+    let started = std::time::Instant::now();
     let current = repository::discover(path).map_err(|diagnostic| {
         GitCommandError::internal("Git no pudo leer la operación").with_diagnostic(diagnostic)
     })?;
+    let no_commit = matches!(
+        current.operation(),
+        repository::RepoOperation::CherryPick {
+            no_commit: true,
+            ..
+        }
+    );
+    let before_started = std::time::Instant::now();
     let before = if matches!(action, OperationAction::Quit)
         || (matches!(action, OperationAction::Continue)
             && stash::recovery_kind(path).is_some()
@@ -3866,29 +4115,61 @@ fn operation_with_recovery(
         && matches!(current.operation(), repository::RepoOperation::None)
     {
         undo_checkpoint::Checkpoint::capture_stash_abort(path)
+    } else if no_commit {
+        match action {
+            OperationAction::Continue => {
+                let (pending, mainline) =
+                    no_commit_pick::pending_commits(path).map_err(|diagnostic| {
+                        map_operation_error(operation::OperationError::Diagnostic(diagnostic))
+                    })?;
+                undo_checkpoint::Checkpoint::capture_cherry_pick(path, &pending, mainline)
+            }
+            OperationAction::Abort => {
+                let paths = no_commit_pick::abort_paths(path).map_err(|diagnostic| {
+                    map_operation_error(operation::OperationError::Diagnostic(diagnostic))
+                })?;
+                undo_checkpoint::Checkpoint::capture_cherry_pick_abort(path, paths)
+            }
+            OperationAction::Quit => undo_checkpoint::Checkpoint::capture_refs(path),
+        }
     } else {
         undo_checkpoint::Checkpoint::capture(path, &[])
     }
     .map_err(|_| GitCommandError::new("undo.snapshotUnavailable", json!({})))?;
-    with_prepared_checkpoint(
-        id,
-        path,
-        undo,
-        match action {
-            OperationAction::Continue => "undo.continue",
-            OperationAction::Abort => "undo.abort",
-            OperationAction::Quit => "undo.quit",
-        },
-        before,
-        || {
-            match action {
-                OperationAction::Continue => operation::continue_operation(path),
-                OperationAction::Abort => operation::abort_operation(path),
-                OperationAction::Quit => operation::quit_operation(path),
-            }
-            .map_err(map_operation_error)
-        },
-    )
+    let before_time = before_started.elapsed();
+    let route = if before.has_worktree_scope() {
+        "scoped"
+    } else {
+        "full"
+    };
+    let (label, stage) = match action {
+        OperationAction::Continue => ("undo.continue", "continue"),
+        OperationAction::Abort => ("undo.abort", "abort"),
+        OperationAction::Quit => ("undo.quit", "quit"),
+    };
+    let operation_started = std::time::Instant::now();
+    let mut execution_time = Duration::ZERO;
+    let result = with_prepared_checkpoint(id, path, undo, label, before, || {
+        let execution_started = std::time::Instant::now();
+        let result = match action {
+            OperationAction::Continue => operation::continue_operation(path),
+            OperationAction::Abort => operation::abort_operation(path),
+            OperationAction::Quit => operation::quit_operation(path),
+        };
+        execution_time = execution_started.elapsed();
+        result.map_err(map_operation_error)
+    });
+    if no_commit {
+        let after_time = operation_started.elapsed().saturating_sub(execution_time);
+        log_cherry_pick_performance(
+            stage,
+            route,
+            before_time + after_time,
+            execution_time,
+            started.elapsed(),
+        );
+    }
+    result
 }
 
 fn map_operation_error(error: operation::OperationError) -> GitCommandError {
@@ -3899,6 +4180,17 @@ fn map_operation_error(error: operation::OperationError) -> GitCommandError {
         operation::OperationError::Diagnostic(diagnostic) => {
             GitCommandError::new("unknown", json!({})).with_diagnostic(diagnostic)
         }
+        operation::OperationError::CherryPickConflict {
+            sha,
+            target,
+            count,
+            diagnostic,
+        } => map_integration_error(integration::IntegrationError::CherryPickConflict {
+            sha,
+            target,
+            count,
+        })
+        .with_diagnostic(diagnostic),
         operation::OperationError::NoOperation => {
             GitCommandError::internal("No hay una operación Git en curso")
         }
@@ -4447,5 +4739,221 @@ mod identity_tests {
             fs::read_to_string(temporary.path().join(".git/config.lock")).unwrap(),
             "held"
         );
+    }
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use std::fs;
+    use std::process::Command;
+
+    use super::{checkout_with_checkpoint, ref_write, stash, undo};
+
+    // The EOL-only fixture remains dirty after stash on Linux. CI Windows and
+    // macOS Intel left it clean despite preserving the exact mixed-EOL blob.
+    // The hook fixture below exercises the same guard and rollback everywhere.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remote_checkout_with_incomplete_autostash_restores_the_original_state() {
+        assert_incomplete_autostash_restoration(false);
+    }
+
+    #[test]
+    fn remote_checkout_with_incomplete_autostash_from_index_hook_restores_the_original_state() {
+        assert_incomplete_autostash_restoration(true);
+    }
+
+    fn assert_incomplete_autostash_restoration(index_hook: bool) {
+        const CHILD_ENV: &str = "GITTHUL_TEST_CHECKOUT_AUTOSTASH_ATTRIBUTES";
+        let test_name = if index_hook {
+            "git::checkout_tests::remote_checkout_with_incomplete_autostash_from_index_hook_restores_the_original_state"
+        } else {
+            "git::checkout_tests::remote_checkout_with_incomplete_autostash_restores_the_original_state"
+        };
+        let Some(isolated_attributes) = std::env::var_os(CHILD_ENV) else {
+            // Global and system attributes can normalize the legacy blob even
+            // with core.autocrlf=false. Isolate this fixture without changing
+            // the environment shared by other tests in this process.
+            let directory = tempfile::tempdir().unwrap();
+            let attributes = directory.path().join("attributes");
+            let global = directory.path().join("gitconfig");
+            fs::write(&attributes, b"").unwrap();
+            fs::write(&global, b"").unwrap();
+            let mut child = crate::process::command(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os()
+                .filter(|(name, _)| name.to_string_lossy().starts_with("GIT_CONFIG"))
+            {
+                child.env_remove(name);
+            }
+            let output = child
+                .args(["--exact", test_name, "--nocapture"])
+                .env(CHILD_ENV, &attributes)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .env("GIT_ATTR_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+        let isolated_attributes = std::path::PathBuf::from(isolated_attributes);
+        assert!(fs::read(&isolated_attributes).unwrap().is_empty());
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path();
+        assert!(!isolated_attributes.starts_with(path));
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template=", "--initial-branch=main"]);
+        // An explicit empty file also bypasses the default XDG attributes.
+        git(&[
+            "config",
+            "core.attributesFile",
+            isolated_attributes.to_str().unwrap(),
+        ]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "core.safecrlf", "false"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["remote", "add", "origin", "../origin.git"]);
+        let legacy = path.join("legacy.txt");
+        let wip = path.join("wip.md");
+        let legacy_bytes: &[u8] = if index_hook {
+            b"legacy\nbase\n"
+        } else {
+            b"legacy\r\nmixed\n"
+        };
+        let remote_bytes: &[u8] = if index_hook {
+            b"remote\nchange\n"
+        } else {
+            b"remote\r\nchange\n"
+        };
+        let untracked = path.join(if index_hook {
+            "untracked.md"
+        } else {
+            ".gitattributes"
+        });
+        let untracked_bytes: &[u8] = if index_hook {
+            b"untouched untracked\n"
+        } else {
+            b"*.txt text eol=crlf\n"
+        };
+        fs::write(&legacy, legacy_bytes).unwrap();
+        fs::write(&wip, b"base\n").unwrap();
+        git(&["add", "--", "legacy.txt", "wip.md"]);
+        git(&["commit", "-qm", "base"]);
+        assert_eq!(git(&["show", "HEAD:legacy.txt"]).as_bytes(), legacy_bytes);
+        git(&["branch", "topic"]);
+        git(&["switch", "-qc", "incoming"]);
+        fs::write(&legacy, remote_bytes).unwrap();
+        git(&["commit", "-qam", "remote change"]);
+        git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        git(&["switch", "-q", "main"]);
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+        fs::write(&wip, b"previous stash\n").unwrap();
+        git(&["stash", "push", "-qm", "previous stash"]);
+        let previous_stash = git(&["rev-parse", "refs/stash"]);
+        fs::write(&wip, b"staged\n").unwrap();
+        git(&["add", "--", "wip.md"]);
+        fs::write(&wip, b"unstaged\n").unwrap();
+        // On Linux the untracked EOL rule leaves the legacy file dirty. The
+        // portable fixture instead rewrites only WIP saved by the new stash.
+        fs::write(&untracked, untracked_bytes).unwrap();
+        let hook_observed = path.join(".git/gitthul-fixture-hook-observed");
+        if index_hook {
+            git(&["config", "core.hooksPath", ".git/hooks"]);
+            fs::create_dir_all(path.join(".git/hooks")).unwrap();
+            fs::write(
+                path.join(".git/gitthul-fixture-stash-before"),
+                previous_stash.as_bytes(),
+            )
+            .unwrap();
+            let hook = path.join(".git/hooks/post-index-change");
+            // Inert during the initial checkpoint. After refs/stash changes,
+            // the stash reset's index write leaves real tracked work behind.
+            fs::write(
+                &hook,
+                br#"#!/bin/sh
+previous=$(cat .git/gitthul-fixture-stash-before) || exit 1
+current=$(git rev-parse --verify refs/stash 2>/dev/null) || exit 1
+if test "$current" != "$previous"; then
+    printf 'unstaged\n' > wip.md || exit 1
+    printf '%s\n' "$current" > .git/gitthul-fixture-hook-observed || exit 1
+fi
+"#,
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+
+        let head = git(&["rev-parse", "HEAD"]);
+        let local_tip = git(&["rev-parse", "refs/heads/topic"]);
+        let remote_tip = git(&["rev-parse", "refs/remotes/origin/topic"]);
+        let index = git(&["ls-files", "--stage", "-z"]);
+        let wip_status = git(&["status", "--porcelain=v2", "-z"]);
+        let stash_list = git(&["stash", "list", "--format=%H%x00%gs"]);
+        assert!(!hook_observed.exists());
+        let target = ref_write::RefTarget::RemoteBranch {
+            name: "origin/topic".to_owned(),
+            remote: "origin".to_owned(),
+        };
+        let options = serde_json::from_value(serde_json::json!({
+            "autoStash": true,
+            "remoteMode": "fastForward",
+            "expectedLocalTip": local_tip.trim(),
+            "expectedRemoteTip": remote_tip.trim(),
+        }))
+        .unwrap();
+        let undo = undo::UndoStacks::default();
+        let error =
+            checkout_with_checkpoint("fixture", path, &undo, &target, &options).unwrap_err();
+        assert!(matches!(
+            error,
+            ref_write::WriteRefError::AutoStashBlocked { .. }
+        ));
+        if index_hook {
+            let ref_write::WriteRefError::AutoStashBlocked { stash: Some(oid) } = &error else {
+                panic!("The blocked hook fixture must identify its newly created stash");
+            };
+            assert_ne!(oid, previous_stash.trim());
+            assert_eq!(
+                fs::read(&hook_observed).unwrap(),
+                format!("{oid}\n").as_bytes()
+            );
+            assert_eq!(git(&["show", &format!("{oid}^2:wip.md")]), "staged\n");
+            assert_eq!(git(&["show", &format!("{oid}:wip.md")]), "unstaged\n");
+        }
+
+        assert_eq!(git(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+        assert_eq!(git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&["rev-parse", "refs/heads/topic"]), local_tip);
+        assert_eq!(git(&["rev-parse", "refs/remotes/origin/topic"]), remote_tip);
+        assert_eq!(git(&["ls-files", "--stage", "-z"]), index);
+        assert_eq!(git(&["status", "--porcelain=v2", "-z"]), wip_status);
+        assert_eq!(git(&["stash", "list", "--format=%H%x00%gs"]), stash_list);
+        assert_eq!(fs::read(legacy).unwrap(), legacy_bytes);
+        assert_eq!(fs::read(wip).unwrap(), b"unstaged\n");
+        assert_eq!(fs::read(untracked).unwrap(), untracked_bytes);
+        assert_eq!(stash::recovery_kind(path), None);
     }
 }

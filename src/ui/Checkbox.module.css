@@ -21,7 +21,7 @@
   width: var(--icon-lg);
   height: var(--icon-lg);
   background-color: transparent;
-  border: 2px solid var(--border-strong);
+  border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-sm);
 }
 
@@ -68,4 +68,16 @@
 .label {
   color: var(--text-primary);
   font-size: var(--text-md);
+}
+
+.wrapper:hover .input:not(:disabled) ~ .box {
+  border-color: var(--border-accent);
+}
+
+.wrapper:has(.input:disabled) {
+  cursor: not-allowed;
+}
+
+.input:disabled ~ .label {
+  color: var(--text-disabled);
 }

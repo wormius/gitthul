@@ -56,11 +56,12 @@ export function useDataGridLayout(): DataGridLayout {
 
 export const DEFAULT_MIN_WIDTH = 48;
 
-/** Ajusta preferencias al panel; si ni los mínimos caben, los comprime proporcionalmente. */
+/** Ajusta preferencias al panel; opcionalmente conserva mínimos para permitir scroll. */
 export function fitColumnWidths(
   columns: readonly DataGridColumn[],
   preferred: (key: string) => number,
   available: number,
+  preserveMinimumWidths = false,
 ): Record<string, number> {
   const result = Object.fromEntries(
     columns.map((column) => [
@@ -75,7 +76,9 @@ export function fitColumnWidths(
   const minimum = columns.reduce((sum, column) => sum + (column.minWidth ?? DEFAULT_MIN_WIDTH), 0);
   if (minimum > available) {
     for (const column of columns) {
-      result[column.key] = ((column.minWidth ?? DEFAULT_MIN_WIDTH) / minimum) * available;
+      result[column.key] = preserveMinimumWidths
+        ? (column.minWidth ?? DEFAULT_MIN_WIDTH)
+        : ((column.minWidth ?? DEFAULT_MIN_WIDTH) / minimum) * available;
     }
     return result;
   }

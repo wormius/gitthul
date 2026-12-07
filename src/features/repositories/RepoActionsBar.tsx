@@ -42,10 +42,10 @@ const ACTIONS: readonly Action[] = [
  * La fila de acciones del panel izquierdo.
  *
  * **No desplaza nunca.** Es una fila centrada que envuelve, así que al estrechar
- * el panel pasa de cinco columnas a tres y a dos, pero los cinco botones siguen
+ * el panel pasa de cuatro columnas a dos, pero los cuatro botones siguen
  * ahí: un `BigActionButton` que se sale del área visible es un camino perdido.
  * Todos miden lo mismo y son cuadrados — el ancho lo fija el icono, no la
- * palabra— porque cinco cajas de anchos distintos no se leen como una fila.
+ * palabra— porque cuatro cajas de anchos distintos no se leen como una fila.
  *
  * El rótulo visible es una palabra y el nombre accesible es el del gesto —«Abrir
  * una carpeta como repositorio»—, que es el mismo que sale en el menú y en la

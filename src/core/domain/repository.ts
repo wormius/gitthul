@@ -19,12 +19,14 @@ export type RepoId = string;
  */
 export type RepoOperation =
   | { kind: 'none' }
-  | {
-      kind: 'merge' | 'rebase' | 'cherryPick' | 'revert';
+  | ((
+      | { kind: 'merge' | 'rebase' | 'revert' }
+      | { kind: 'cherryPick'; noCommit?: boolean; pendingCommitCount?: number }
+    ) & {
       source: string;
       target: string;
       sha?: Sha;
-    }
+    })
   | { kind: 'bisect' };
 
 /**

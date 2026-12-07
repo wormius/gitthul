@@ -1,6 +1,7 @@
 .home {
   display: flex;
   width: 100%;
+  min-width: 0;
   padding: var(--space-6);
   overflow: auto;
 }
@@ -47,8 +48,8 @@
 }
 
 .logo {
-  width: min(14rem, 46vw);
-  height: min(14rem, 46vw);
+  width: min(12rem, 40vw, 30vh);
+  height: min(12rem, 40vw, 30vh);
 }
 
 .version,
@@ -70,4 +71,15 @@
   display: flex;
   gap: var(--space-2);
   justify-content: center;
+  flex-wrap: wrap;
+}
+
+@media (max-height: 700px) {
+  .home {
+    padding: var(--space-4);
+  }
+
+  .content {
+    gap: var(--space-4);
+  }
 }

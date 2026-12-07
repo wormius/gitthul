@@ -1583,6 +1583,7 @@ fn collect_one(
             "rebase-merge",
             "rebase-apply",
             "sequencer",
+            super::no_commit_pick::STATE_FILE,
             "BISECT_LOG",
             "BISECT_NAMES",
             "BISECT_START",

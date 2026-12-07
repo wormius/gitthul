@@ -5,6 +5,7 @@ import {
   type CommitPage,
   type CommitPageRequest,
   type CommitRequest,
+  type FileHistoryEntry,
   type Person,
   type Sha,
 } from '@core/domain/commit';
@@ -334,6 +335,50 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
     throw conflictErrorFor(outcome.repo.repository.operation, outcome.conflicts.length);
   };
 
+  const checkoutWithLocalChanges = (
+    repo: MockRepo,
+    target: RefTarget,
+    options?: Parameters<GitPort['checkout']>[2],
+  ): MockRepo => {
+    const dirty = repo.status.staged.length + repo.status.unstaged.length;
+    if (dirty > 0 && options?.autoStash !== true) {
+      throw new GitOperationError('checkout.dirtyTree', { branch: labelOf(target), count: dirty });
+    }
+
+    const stashed =
+      dirty > 0
+        ? stashIn(repo, `WIP on ${repo.refs.head.branch ?? 'HEAD'}`, {}, random.hex(40), Date.now())
+        : repo;
+    const switched = checkoutIn(stashed, target, options?.remoteMode);
+    const branch = switched.refs.head.branch;
+    if (branch !== null && branch !== repo.refs.head.branch) {
+      const occupied = repo.refs.worktrees.find((worktree) => {
+        if (worktree.path === repo.repository.path) return false;
+        const other = at(worktree.path);
+        return (other ? other.refs.head.branch : worktree.branch) === branch;
+      });
+      if (occupied) {
+        throw new GitOperationError('worktree.branchInUse', { branch, path: occupied.path });
+      }
+    }
+
+    const untracked = stashed.status.unstaged.filter((change) => change.change === 'untracked');
+    if (untracked.length > 0 && switched.refs.head.sha !== repo.refs.head.sha) {
+      const before = revisionSnapshot(repo, repo.refs.head.sha);
+      const after = revisionSnapshot(repo, switched.refs.head.sha);
+      const incoming = snapshotDifference(before, after).filter(
+        (file) => file.change !== 'deleted',
+      );
+      if (localPathCollision(untracked, incoming)) {
+        throw new GitOperationError('branch.checkoutBlocked', { branch: labelOf(target) });
+      }
+    }
+
+    const stash =
+      stashed.refs.stashes.length > repo.refs.stashes.length ? stashed.refs.stashes[0] : undefined;
+    return stash ? restoreAutoStashIn(switched, stash, autoStashConflicts) : switched;
+  };
+
   const identities = new Map<RepoId, Person>();
   return {
     integrationWritesAvailable: true,
@@ -635,7 +680,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
     readFileHistory: async (id, path, query) => {
       await settle(query);
 
-      return historyOfPath(find(id).history, path);
+      return historyOfPath(find(id), path);
     },
 
     readTree: async (id, _at, query) => {
@@ -1141,8 +1186,6 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('checkout');
 
       const repo = find(id);
-      const dirty = repo.status.staged.length + repo.status.unstaged.length;
-
       if (target.kind === 'remoteBranch') {
         const remote = repo.refs.branches.find(
           (branch) => branch.kind === 'remote' && branch.name === target.name,
@@ -1159,37 +1202,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         }
       }
 
-      if (dirty > 0 && options?.autoStash !== true) {
-        throw new GitOperationError('checkout.dirtyTree', {
-          branch: labelOf(target),
-          count: dirty,
-        });
-      }
-
-      /*
-       * El guardado automático usa la redacción de git —`WIP on main`— y no una
-       * cadena de i18n: el mensaje de un stash es un dato del repositorio, como
-       * el de un commit, y quedaría escrito en el idioma que estuviera puesto el
-       * día que se guardó.
-       */
-      const stashed =
-        dirty > 0
-          ? stashIn(
-              repo,
-              `WIP on ${repo.refs.head.branch ?? 'HEAD'}`,
-              {},
-              random.hex(40),
-              Date.now(),
-            )
-          : repo;
-      const switched = checkoutIn(stashed, target, options?.remoteMode);
-      const autoStash =
-        stashed.refs.stashes.length > repo.refs.stashes.length
-          ? stashed.refs.stashes[0]
-          : undefined;
-      const restored = autoStash
-        ? restoreAutoStashIn(switched, autoStash, autoStashConflicts)
-        : switched;
+      const restored = checkoutWithLocalChanges(repo, target, options);
       const saved = store(
         remember(repo, restored, 'undo.checkout', {
           branch: labelOf(target),
@@ -1265,13 +1278,74 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('merge');
 
       const repo = busyOrThrow(id);
+      const precondition = options?.precondition;
+      if (options?.checkoutTarget) {
+        const branch = branchNamed(repo, source);
+        if (
+          !precondition ||
+          source !== precondition.sourceRef ||
+          branch?.id !== source ||
+          branch.tip !== precondition.sourceOid
+        ) {
+          throw new GitOperationError('ref.stale', { ref: source });
+        }
+        const target = branchNamed(repo, precondition.targetRef);
+        if (
+          target?.kind !== 'local' ||
+          target.id !== precondition.targetRef ||
+          target.tip !== precondition.targetOid
+        ) {
+          throw new GitOperationError('ref.stale', { ref: precondition.targetRef });
+        }
+        if (repo.status.conflicted.length > 0) {
+          throw new GitOperationError('resolve.stillConflicted', {
+            count: repo.status.conflicted.length,
+          });
+        }
+
+        const params = { source: branch.name, target: target.name };
+        const switched =
+          repo.refs.head.branch === target.name
+            ? repo
+            : checkoutWithLocalChanges(
+                repo,
+                { kind: 'branch', name: target.name },
+                { autoStash: true },
+              );
+        if (switched.stashRecovery) {
+          store(remember(repo, switched, 'undo.merge', params));
+          throw new GitOperationError('checkout.restoreFailed', {
+            branch: target.name,
+            count: switched.status.conflicted.length,
+          });
+        }
+
+        const incoming = [
+          ...sideOf(
+            filesTouched(switched, commitsBetween(switched, branch.tip, target.tip)),
+          ).values(),
+        ];
+        const local = [...switched.status.staged, ...switched.status.unstaged];
+        if (localPathCollision(local, incoming)) {
+          store(remember(repo, switched, 'undo.merge', params));
+          throw new GitOperationError(
+            'unknown',
+            {},
+            { output: 'error: local changes would be overwritten by merge' },
+          );
+        }
+        const outcome = mergeIn(switched, branch, options, random.hex(40), Date.now());
+        const next = remember(repo, outcome.repo, 'undo.merge', params);
+        if (outcome.conflicts.length > 0) stopAt({ ...outcome, repo: next });
+        return store(next).repository;
+      }
+
       const branch = branchOrThrow(repo, source);
       const target = headName(repo);
-      const precondition = options?.precondition;
       if (
         precondition !== undefined &&
         (precondition.sourceRef !== source ||
-          precondition.targetRef !== target ||
+          !isHeadRef(repo, precondition.targetRef) ||
           precondition.sourceOid !== branch.tip ||
           precondition.targetOid !== repo.refs.head.sha)
       ) {
@@ -1282,7 +1356,8 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       if (outcome.conflicts.length > 0)
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.merge', {}) });
 
-      return store(remember(repo, outcome.repo, 'undo.merge', { source, target })).repository;
+      return store(remember(repo, outcome.repo, 'undo.merge', { source: branch.name, target }))
+        .repository;
     },
 
     rebase: async (id, onto, options, query) => {
@@ -1295,7 +1370,7 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       if (
         precondition !== undefined &&
         (precondition.sourceRef !== onto ||
-          precondition.targetRef !== headName(repo) ||
+          !isHeadRef(repo, precondition.targetRef) ||
           precondition.sourceOid !== branch.tip ||
           precondition.targetOid !== repo.refs.head.sha)
       ) {
@@ -1307,7 +1382,10 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.rebase', {}) });
 
       return store(
-        remember(repo, outcome.repo, 'undo.rebase', { source: headName(repo), target: onto }),
+        remember(repo, outcome.repo, 'undo.rebase', {
+          source: headName(repo),
+          target: branch.name,
+        }),
       ).repository;
     },
 
@@ -1325,7 +1403,9 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       }
       const commits = commitsOrThrow(repo, shas);
       validateMainline(commits, options?.mainline);
-      const outcome = pickIn(repo, commits, 'cherryPick', () => random.hex(40), Date.now());
+      const outcome = options?.noCommit
+        ? pickWithoutCommit(repo, commits, options.mainline)
+        : pickIn(repo, commits, 'cherryPick', () => random.hex(40), Date.now());
 
       if (outcome.conflicts.length > 0)
         stopAt({ ...outcome, repo: remember(repo, outcome.repo, 'undo.cherryPick', {}) });
@@ -1389,25 +1469,28 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
       failIfProgrammed('continueOperation');
 
       const repo = find(id);
-      const next = continueIn(repo, random.hex(40), Date.now());
-
-      if (next === repo) return repo.repository;
-
       const operation = repo.repository.operation;
+      const outcome =
+        operation.kind === 'cherryPick' && operation.noCommit
+          ? resumePickWithoutCommit(repo)
+          : { repo: continueIn(repo, random.hex(40), Date.now()), conflicts: [] };
+
+      if (outcome.repo === repo) return repo.repository;
+
       const named = operation.kind !== 'none' && operation.kind !== 'bisect';
       const params: Readonly<Record<string, string | number>> = named
         ? { source: operation.source, target: operation.target }
         : {};
 
       // El punto conserva el estado resuelto que precedía a Continuar.
-      return store(
-        remember(
-          repo,
-          next,
-          repo.stashRecovery ? 'undo.applyStash' : `undo.${named ? operation.kind : 'merge'}`,
-          params,
-        ),
-      ).repository;
+      const next = remember(
+        repo,
+        outcome.repo,
+        repo.stashRecovery ? 'undo.applyStash' : `undo.${named ? operation.kind : 'merge'}`,
+        params,
+      );
+      if (outcome.conflicts.length > 0) stopAt({ ...outcome, repo: next });
+      return store(next).repository;
     },
 
     abortOperation: async (id, query) => {
@@ -1430,11 +1513,12 @@ export function createMockGitPort(options: MockGitPortOptions = {}): MockGitPort
         return store(remember(repo, finishStashRecoveryIn(repo), 'undo.quit', {})).repository;
       }
       const { recoveryOperation: _recovery, ...status } = repo.status;
+      const { pendingCherryPick: _pending, ...rest } = repo;
       return store(
         remember(
           repo,
           {
-            ...repo,
+            ...rest,
             repository: { ...repo.repository, operation: { kind: 'none' } },
             status,
             conflicts: new Map(),
@@ -1993,6 +2077,17 @@ function revisionSnapshot(repo: MockRepo, sha: Sha | null): Map<string, MockFile
   return tree;
 }
 
+function mergedFileParent(repo: MockRepo, commit: Commit, path: string): Sha | undefined {
+  const [first, ...incoming] = commit.parents;
+  if (first === undefined || incoming.length === 0) return undefined;
+
+  const result = revisionSnapshot(repo, commit.sha).get(path)?.identity;
+  if (result === undefined || revisionSnapshot(repo, first).get(path)?.identity === result) {
+    return undefined;
+  }
+  return incoming.find((parent) => revisionSnapshot(repo, parent).get(path)?.identity === result);
+}
+
 function snapshotDifference(
   before: ReadonlyMap<string, MockFileSnapshot>,
   after: ReadonlyMap<string, MockFileSnapshot>,
@@ -2207,13 +2302,120 @@ const CONFIG_IDENTITY: Person = { name: 'Alex', email: 'alex@ejemplo.org' };
 
 const GITIGNORE = '.gitignore';
 
-/** Los commits que tocaron el archivo, siguiéndolo por su nombre anterior. */
-function historyOfPath(history: History, path: string): readonly Commit[] {
-  return history.commits.filter((commit) =>
-    (history.filesBySha.get(commit.sha) ?? []).some(
-      (change) => change.path === path || change.previousPath === path,
-    ),
-  );
+/** Proyecta la historia alcanzable desde HEAD usando los cambios del fixture. */
+function historyOfPath(repo: MockRepo, path: string): readonly FileHistoryEntry[] {
+  const commits = reachableFrom(repo, repo.refs.head.sha);
+  const oldestFirst = [...commits].reverse();
+  const paths = new Map<Sha, string>([[repo.refs.head.sha, path]]);
+  const kinds = new Map<Sha, FileHistoryEntry['kind']>();
+  for (const commit of commits) {
+    const currentPath = paths.get(commit.sha) ?? path;
+    const files = filesOf(repo.history, commit.sha);
+    const change =
+      files.find((entry) => entry.path === currentPath && entry.change !== 'unmodified') ??
+      files.find((entry) => entry.change === 'renamed' && entry.previousPath === currentPath);
+    if (change) {
+      paths.set(commit.sha, change.path);
+      kinds.set(commit.sha, 'change');
+    }
+    commit.parents.forEach((parent, index) => {
+      if (paths.has(parent)) return;
+      const previousPath = index === 0 && change?.change === 'renamed' ? change.previousPath : null;
+      paths.set(parent, previousPath ?? currentPath);
+    });
+  }
+
+  // Keep merges whose incoming history adds a file commit outside the first
+  // parent's ancestry. The fixture records changes against the first parent.
+  const nearest = new Map<Sha, Sha>();
+  const connections = new Map<Sha, readonly Sha[]>();
+  for (const commit of oldestFirst) {
+    const firstParent = commit.parents[0];
+    const base = firstParent === undefined ? undefined : nearest.get(firstParent);
+    const incoming = commit.parents
+      .slice(1)
+      .map((parent) => nearest.get(parent))
+      .filter((entry): entry is Sha => entry !== undefined && entry !== base);
+    if (
+      !kinds.has(commit.sha) &&
+      incoming.length &&
+      addsFileChange(base, incoming, connections, kinds)
+    ) {
+      kinds.set(commit.sha, 'merge');
+    }
+    if (kinds.has(commit.sha)) {
+      connections.set(commit.sha, base === undefined ? incoming : [base, ...incoming]);
+      nearest.set(commit.sha, commit.sha);
+    } else if (base !== undefined) {
+      nearest.set(commit.sha, base);
+    }
+  }
+
+  // An unchanged common ancestor can still be the point where two rendered
+  // lanes split. Count arrivals along the paths retained by the projection.
+  const arrivals = new Map<Sha, number>();
+  for (const commit of commits) {
+    const count = arrivals.get(commit.sha) ?? 0;
+    const kind = kinds.get(commit.sha);
+    if (count === 0 && commit.sha !== repo.refs.head.sha && kind !== 'change') {
+      kinds.delete(commit.sha);
+      continue;
+    }
+    const kept = kind !== undefined;
+    if (count > 1 && !kept) kinds.set(commit.sha, 'fork');
+    const parents = kept ? commit.parents : commit.parents.slice(0, 1);
+    for (const parent of parents) {
+      if (kept || nearest.has(parent)) arrivals.set(parent, (arrivals.get(parent) ?? 0) + 1);
+    }
+  }
+
+  const entries: FileHistoryEntry[] = [];
+  const visibleAncestors = new Map<Sha, Sha>();
+  for (const commit of oldestFirst) {
+    const kind = kinds.get(commit.sha);
+    const parentConnections = commit.parents.map((parent) => {
+      const visible = visibleAncestors.get(parent);
+      return visible === undefined ? [] : [visible];
+    });
+    if (kind !== undefined) {
+      const entryPath = paths.get(commit.sha) ?? path;
+      const mergedFrom = kind === 'change' ? mergedFileParent(repo, commit, entryPath) : undefined;
+      entries.push({
+        kind,
+        commit,
+        path: entryPath,
+        parentConnections,
+        ...(mergedFrom === undefined ? {} : { mergedFrom }),
+      });
+      visibleAncestors.set(commit.sha, commit.sha);
+    } else if (nearest.has(commit.sha)) {
+      const base = parentConnections[0]?.[0];
+      if (base !== undefined) visibleAncestors.set(commit.sha, base);
+    }
+  }
+  return entries.reverse();
+}
+
+/** Recorre el grafo del archivo, empezando por los cambios que ya estaban en la base. */
+function addsFileChange(
+  base: Sha | undefined,
+  incoming: readonly Sha[],
+  connections: ReadonlyMap<Sha, readonly Sha[]>,
+  kinds: ReadonlyMap<Sha, FileHistoryEntry['kind']>,
+): boolean {
+  const visited = new Set<Sha>();
+  const tips = base === undefined ? incoming : [base, ...incoming];
+  for (const tip of tips) {
+    const pending = [tip];
+    while (pending.length > 0) {
+      const sha = pending.pop();
+      if (sha === undefined || visited.has(sha)) continue;
+      if (tip !== base && kinds.get(sha) === 'change') return true;
+      visited.add(sha);
+      pending.push(...(connections.get(sha) ?? []));
+    }
+  }
+  return false;
 }
 
 /*
@@ -2926,6 +3128,25 @@ function withRefs(repo: MockRepo, refs: RefsSnapshot): MockRepo {
   return { ...repo, refs };
 }
 
+function refsAfterCheckout(repo: MockRepo, branch: string | null, sha: Sha): RefsSnapshot {
+  const { path } = repo.repository;
+  const linked = repo.refs.worktrees.some((worktree) => worktree.path === path && !worktree.isMain);
+  return {
+    ...repo.refs,
+    head: { branch, sha, detached: branch === null },
+    branches: repo.refs.branches.map((candidate) => {
+      if (candidate.kind !== 'local') return candidate;
+      const isHead = candidate.name === branch;
+      const updated = { ...candidate, isHead };
+      if (isHead && linked) return { ...updated, checkedOutIn: path };
+      return candidate.checkedOutIn === path ? withoutCheckout(updated) : updated;
+    }),
+    worktrees: repo.refs.worktrees.map((worktree) =>
+      worktree.path === path ? { ...worktree, branch: branch ?? 'HEAD', head: sha } : worktree,
+    ),
+  };
+}
+
 function switchTo(repo: MockRepo, name: string): MockRepo {
   const branch = localBranch(repo, name);
 
@@ -2933,13 +3154,7 @@ function switchTo(repo: MockRepo, name: string): MockRepo {
 
   return {
     ...repo,
-    refs: {
-      ...repo.refs,
-      head: { branch: name, sha: branch.tip, detached: false },
-      branches: repo.refs.branches.map((candidate) =>
-        candidate.kind === 'local' ? { ...candidate, isHead: candidate.name === name } : candidate,
-      ),
-    },
+    refs: refsAfterCheckout(repo, name, branch.tip),
     repository: { ...repo.repository, head: name },
   };
 }
@@ -3014,13 +3229,7 @@ function checkoutIn(
 
   return {
     ...repo,
-    refs: {
-      ...repo.refs,
-      head: { branch: null, sha, detached: true },
-      branches: repo.refs.branches.map((candidate) =>
-        candidate.isHead ? { ...candidate, isHead: false } : candidate,
-      ),
-    },
+    refs: refsAfterCheckout(repo, null, sha),
     repository: { ...repo.repository, head: shortSha(sha) },
   };
 }
@@ -3307,8 +3516,17 @@ function headName(repo: MockRepo): string {
   return repo.refs.head.branch ?? shortSha(repo.refs.head.sha);
 }
 
+function isHeadRef(repo: MockRepo, ref: string): boolean {
+  return (
+    ref === headName(repo) ||
+    (repo.refs.head.branch !== null && ref === `refs/heads/${repo.refs.head.branch}`)
+  );
+}
+
 function branchNamed(repo: MockRepo, name: string): Branch | undefined {
-  return repo.refs.branches.find((branch) => branch.name === name);
+  return repo.refs.branches.find(
+    (branch) => branch.id === name || (!name.startsWith('refs/') && branch.name === name),
+  );
 }
 
 function branchOrThrow(repo: MockRepo, name: string): Branch {
@@ -3367,6 +3585,24 @@ function commitsBetween(repo: MockRepo, from: Sha, to: Sha): readonly Commit[] {
 
 function filesTouched(repo: MockRepo, commits: readonly Commit[]): readonly FileChange[] {
   return commits.flatMap((commit) => [...filesOf(repo.history, commit.sha)]);
+}
+
+function localPathCollision(
+  local: readonly FileChange[],
+  incoming: readonly FileChange[],
+): boolean {
+  const overlaps = (left: string, right: string) =>
+    left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+  return incoming.some((file) =>
+    local.some((change) => {
+      if (change.change === 'untracked')
+        return file.change !== 'deleted' && overlaps(change.path, file.path);
+      return (
+        overlaps(change.path, file.path) ||
+        (file.previousPath !== undefined && overlaps(change.path, file.previousPath))
+      );
+    }),
+  );
 }
 
 /** Lo que un lado le hizo a cada archivo en total: manda el cambio más reciente. */
@@ -3462,8 +3698,8 @@ function previewOf(
 
   return {
     kind,
-    source,
-    target,
+    source: from.name,
+    target: onto.name,
     // Fusionar trae los commits del origen; rebasar reescribe los del destino.
     commits: kind === 'merge' ? theirs : ours,
     fastForward,
@@ -3601,6 +3837,10 @@ function conflictErrorFor(operation: RepoOperation, count: number): GitOperation
     );
   }
 
+  if (operation.kind === 'cherryPick' && operation.noCommit) {
+    return new GitOperationError('cherryPick.conflict', { sha: source, target, count }, { output });
+  }
+
   return new GitOperationError('merge.conflict', { source, target, count }, { output });
 }
 
@@ -3727,6 +3967,117 @@ function invertChange(change: FileChange): FileChange {
     insertions: change.deletions,
     deletions: change.insertions,
   };
+}
+
+function pickWithoutCommit(repo: MockRepo, commits: readonly Commit[], mainline = 1): Integration {
+  const head = revisionSnapshot(repo, repo.refs.head.sha);
+  const index = new Map(head);
+  applySnapshotChanges(index, repo.status.staged);
+  const unstagedPaths = new Set(repo.status.unstaged.map(({ path }) => path));
+
+  let next = repo;
+  for (const [position, commit] of commits.entries()) {
+    const base = revisionSnapshot(repo, commit.parents[mainline - 1] ?? null);
+    const theirs = revisionSnapshot(repo, commit.sha);
+    const incoming = snapshotDifference(base, theirs);
+    if (
+      incoming.some(
+        ({ path, previousPath }) =>
+          unstagedPaths.has(path) ||
+          (previousPath !== undefined && unstagedPaths.has(previousPath)),
+      )
+    ) {
+      throw new GitOperationError(
+        'unknown',
+        {},
+        {
+          output: 'Your local changes would be overwritten by cherry-pick.',
+        },
+      );
+    }
+    const ours = snapshotDifference(base, index).filter(
+      ({ path }) => index.get(path)?.identity !== theirs.get(path)?.identity,
+    );
+    const found = clashes(ours, incoming);
+    const conflictingPaths = new Set(found.map(({ path }) => path));
+    const applied = new Set<string>();
+    for (const file of incoming) {
+      if (conflictingPaths.has(file.path)) continue;
+      if (file.change === 'renamed' && file.previousPath) {
+        index.delete(file.previousPath);
+        applied.add(file.previousPath);
+      }
+      const result = theirs.get(file.path);
+      if (result?.identity === index.get(file.path)?.identity) continue;
+      if (result) index.set(file.path, result);
+      else index.delete(file.path);
+      applied.add(file.path);
+    }
+
+    if (applied.size > 0) {
+      const updated = snapshotDifference(head, index).filter(({ path }) => applied.has(path));
+      const staging = new Map(next.staging);
+      const discarded = new Map(next.discarded);
+      const resolved = new Map(next.resolved);
+      for (const path of applied) {
+        staging.delete(path);
+        discarded.delete(path);
+        resolved.delete(path);
+      }
+      for (const { path } of updated) staging.set(path, 'all');
+      next = {
+        ...next,
+        staging,
+        discarded,
+        resolved,
+        status: statusOf(
+          [...next.status.staged.filter(({ path }) => !applied.has(path)), ...updated],
+          next.status.unstaged,
+          [],
+        ),
+      };
+    }
+    if (found.length > 0) {
+      const source = shortSha(commit.sha);
+      const target = headName(repo);
+      const pendingCherryPick = commits.slice(position + 1);
+      const operation = {
+        kind: 'cherryPick',
+        source,
+        target,
+        sha: commit.sha,
+        noCommit: true,
+        pendingCommitCount: pendingCherryPick.length,
+      } as const;
+      return {
+        repo: {
+          ...stopWith(next, operation, found, target, source),
+          beforeOperation: repo.beforeOperation ?? repo,
+          pendingCherryPick,
+        },
+        conflicts: found.map(({ path }) => path),
+      };
+    }
+  }
+
+  if (next.repository.operation.kind === 'none') return { repo: next, conflicts: [] };
+
+  const { pendingCherryPick: _pending, ...done } = next;
+  return {
+    repo: {
+      ...done,
+      repository: { ...next.repository, operation: { kind: 'none' } },
+      beforeOperation: null,
+    },
+    conflicts: [],
+  };
+}
+
+function resumePickWithoutCommit(repo: MockRepo): Integration {
+  if (repo.status.conflicted.length > 0) {
+    throw conflictErrorFor(repo.repository.operation, repo.status.conflicted.length);
+  }
+  return pickWithoutCommit(repo, repo.pendingCherryPick ?? []);
 }
 
 /**

@@ -81,6 +81,7 @@
   overflow: hidden;
   color: var(--text-primary);
   font-size: var(--text-md);
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   text-overflow: ellipsis;
 }

@@ -1,7 +1,7 @@
 /**
  * Los pares texto/fondo que todo tema debe cumplir.
  *
- * Se escriben con roles, no con literales, para que valgan igual en los seis
+ * Se escriben con roles, no con literales, para que valgan igual en los siete
  * temas. `tokens.test.ts` los mide sobre el CSS de verdad y la galería los
  * muestra en vivo; la lista es la misma en los dos sitios a propósito.
  *
@@ -34,6 +34,7 @@ const SURFACES = [
   '--surface-app',
   '--surface-panel',
   '--surface-raised',
+  '--surface-header',
   '--surface-sunken',
 ] as const;
 

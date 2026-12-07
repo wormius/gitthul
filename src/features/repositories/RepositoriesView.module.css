@@ -32,6 +32,7 @@
   height: 100%;
   min-height: 0;
   background-color: var(--surface-panel);
+  container-type: inline-size;
 }
 
 /*
@@ -159,6 +160,8 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 .detail > * {

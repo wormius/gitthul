@@ -6,18 +6,23 @@
   margin: 0;
   padding: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 
 .entry {
   display: flex;
   gap: var(--space-3);
-  align-items: center;
+  align-items: flex-start;
   padding: var(--space-3);
-  background-color: var(--surface-raised);
-  border: var(--border-width) solid var(--border-subtle);
+  background-color: var(--surface-panel);
+  border: var(--border-width) solid var(--border-hairline);
   border-left: var(--space-1) solid var(--border-info);
   border-radius: var(--radius-md);
+}
+
+.entry > button {
+  flex: none;
 }
 
 .entry[data-variant='success'] {

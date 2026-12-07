@@ -10,6 +10,18 @@
   min-height: 0;
 }
 
+/* Una muestra fuera del flujo conserva el ancho real de siete caracteres,
+   aun si la columna está oculta o la virtualización desmontó sus filas. */
+.shaMeasure {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: max-content;
+  padding-inline: var(--space-3);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* El resto de la aplicación oculta la ornamentación nativa del scroll. El
    historial es la excepción: en una lista larga la barra también comunica
    posición y tamaño, además de permitir arrastrar directamente. */

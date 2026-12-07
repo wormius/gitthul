@@ -68,6 +68,7 @@ export interface WorkingActions extends WorkingMenuActions {
     shas: readonly Sha[],
     precondition: CommitSequencePrecondition,
     mainline?: number,
+    noCommit?: true,
   ) => void;
   confirmRevert: (
     shas: readonly Sha[],
@@ -109,7 +110,12 @@ export interface WorkingActions extends WorkingMenuActions {
     ignoreWhitespace: boolean,
   ) => void;
   /** Fusiona `source` dentro de la rama activa — F2.8. */
-  confirmMerge: (source: string, target: string, precondition: IntegrationPrecondition) => void;
+  confirmMerge: (
+    source: string,
+    target: string,
+    precondition: IntegrationPrecondition,
+    checkoutTarget: boolean,
+  ) => void;
   /** Rebasa la rama activa sobre `source` — F2.8. */
   confirmRebase: (source: string, target: string, precondition: IntegrationPrecondition) => void;
   /** Guarda los cambios en un stash con mensaje automático — F2.8+. */
@@ -226,7 +232,7 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
     };
 
     /** Encadena una escritura y deja el resultado puesto, o cuenta el fallo. */
-    const write = (run: () => Promise<void>) => {
+    const write = (run: () => Promise<void>, { refreshOnFailure = false } = {}) => {
       useWorkingStore.setState((state) => ({ pendingWrites: state.pendingWrites + 1 }));
       void run()
         .then(async () => {
@@ -234,8 +240,11 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
         })
         .catch(async (error: unknown) => {
           if (
-            isGitOperationError(error) &&
-            (error.code === 'stash.autoConflict' || error.code === 'checkout.restoreFailed')
+            refreshOnFailure ||
+            (isGitOperationError(error) &&
+              (error.code === 'stash.autoConflict' ||
+                error.code === 'checkout.restoreFailed' ||
+                error.code === 'cherryPick.conflict'))
           ) {
             await refreshOperationState();
             store().bumpHistory();
@@ -274,6 +283,7 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
         const [refs, status] = await Promise.all([git.readRefs(repoId), git.readStatus(repoId)]);
         applyRefs(refs);
         applyStatus(status);
+        return status;
       } finally {
         store().bumpHistory();
       }
@@ -813,22 +823,34 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
         });
       },
 
-      confirmCherryPick: (shas, precondition, mainline) => {
+      confirmCherryPick: (shas, precondition, mainline, noCommit) => {
         closeDialog();
-        write(async () => {
-          await git.cherryPick(repoId, shas, {
-            precondition,
-            ...(mainline === undefined ? {} : { mainline }),
-          });
-          applyRefs(await git.readRefs(repoId));
-          store().bumpHistory();
-          applyUndoStack(await git.readUndoStack(repoId));
-          shell().setStatus({
-            tone: 'success',
-            key: 'working.status.cherryPicked',
-            params: { count: shas.length },
-          });
-        });
+        write(
+          async () => {
+            const repository = await git.cherryPick(repoId, shas, {
+              precondition,
+              ...(mainline === undefined ? {} : { mainline }),
+              ...(noCommit ? { noCommit: true } : {}),
+            });
+            const [refs, status] = await Promise.all([
+              git.readRefs(repoId),
+              noCommit ? git.readStatus(repoId) : undefined,
+            ]);
+            applyRepository(repository);
+            applyRefs(refs);
+            if (status) {
+              applyStatus(status);
+              if (!status.clean) store().setSelectedCommits(new Set(['wip']));
+            }
+            store().bumpHistory();
+            shell().setStatus({
+              tone: 'success',
+              key: noCommit ? 'working.status.cherryPickedNoCommit' : 'working.status.cherryPicked',
+              params: { count: shas.length },
+            });
+          },
+          { refreshOnFailure: noCommit === true },
+        );
       },
 
       confirmRevert: (shas, precondition, mainline) => {
@@ -977,25 +999,30 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
         });
       },
 
-      confirmMerge: (source, target, precondition) => {
+      confirmMerge: (source, target, precondition, checkoutTarget) => {
         store().closeActionPreview();
-        write(async () => {
-          await git.merge(repoId, source, { precondition });
-          applyRefs(await git.readRefs(repoId));
-          applyStatus(await git.readStatus(repoId));
-          store().bumpHistory();
-          shell().setStatus({
-            tone: 'success',
-            key: 'working.status.merged',
-            params: { source, target },
-          });
-        });
+        write(
+          async () => {
+            await closeOperation(() =>
+              git.merge(repoId, precondition.sourceRef, {
+                precondition,
+                ...(checkoutTarget ? { checkoutTarget: true } : {}),
+              }),
+            );
+            shell().setStatus({
+              tone: 'success',
+              key: 'working.status.merged',
+              params: { source, target },
+            });
+          },
+          { refreshOnFailure: true },
+        );
       },
 
       confirmRebase: (source, target, precondition) => {
         store().closeActionPreview();
         write(async () => {
-          await git.rebase(repoId, source, { precondition });
+          await git.rebase(repoId, precondition.sourceRef, { precondition });
           applyRefs(await git.readRefs(repoId));
           applyStatus(await git.readStatus(repoId));
           store().bumpHistory();
@@ -1172,14 +1199,22 @@ export function useWorkingActions(options: WorkingActionsOptions): WorkingAction
       },
 
       continueOperation: () => {
-        write(async () => {
-          await closeOperation(() => git.continueOperation(repoId));
-          shell().setStatus({
-            tone: 'success',
-            key: 'working.status.operationContinued',
-            params: {},
-          });
-        });
+        if (store().pendingWrites > 0) return;
+        const noCommit = store().context?.cherryPickNoCommit === true;
+        write(
+          async () => {
+            const status = await closeOperation(() => git.continueOperation(repoId));
+            if (noCommit && !status.clean) store().setSelectedCommits(new Set(['wip']));
+            shell().setStatus({
+              tone: 'success',
+              key: noCommit
+                ? 'working.status.cherryPickedNoCommit'
+                : 'working.status.operationContinued',
+              params: {},
+            });
+          },
+          { refreshOnFailure: noCommit },
+        );
       },
 
       abortOperation: () => {

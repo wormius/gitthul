@@ -42,7 +42,7 @@
   flex: none;
   white-space: nowrap;
   color: var(--text-primary);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-normal);
 }
 
 .counts {
@@ -108,7 +108,7 @@
   color: var(--text-primary);
   background-color: var(--surface-raised);
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-raised);
+  box-shadow: none;
   transition: opacity 80ms ease;
 }
 
@@ -119,6 +119,8 @@
  */
 :global([role='option']:hover) .quickAction,
 :global([role='treeitem']:hover) .quickAction,
+:global([role='option']:focus-within) .quickAction,
+:global([role='treeitem']:focus-within) .quickAction,
 .quickAction:focus-visible {
   opacity: 1;
 }

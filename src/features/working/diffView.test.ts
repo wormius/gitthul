@@ -251,9 +251,9 @@ describe('cambios de terminador alineados', () => {
       2,
       2,
     );
-    expect(hunkMarkers(hunkBlocks([original]), 'changed', () => 'Bloque').markers).toEqual([
-      { id: 'original-hunk-change-1', from: 2, to: 4, tone: 'neutral', label: 'Bloque' },
-      { id: 'original-hunk-change-2', from: 4, to: 6, tone: 'changed', label: 'Bloque' },
+    expect(hunkMarkers(hunkBlocks([original]), 'changed').markers).toEqual([
+      { id: 'original-hunk-change-1', from: 2, to: 4, tone: 'neutral' },
+      { id: 'original-hunk-change-2', from: 4, to: 6, tone: 'changed' },
     ]);
   });
 
@@ -461,11 +461,7 @@ describe('la fila vacía del salto final', () => {
 describe('las marcas de la barra', () => {
   it('reserva sitio para cabeceras y contexto, pero solo marca las líneas modificadas', () => {
     const blocks = hunkBlocks([simple, uneven]);
-    const { markers, total } = hunkMarkers(
-      blocks,
-      'changed',
-      (block) => `Hunk ${String(block.number)}`,
-    );
+    const { markers, total } = hunkMarkers(blocks, 'changed');
 
     expect(total).toBe(HEADER_ROWS * 2 + 4 + 5);
     expect(markers).toEqual([
@@ -474,21 +470,19 @@ describe('las marcas de la barra', () => {
         from: HEADER_ROWS + 1,
         to: HEADER_ROWS + 3,
         tone: 'changed',
-        label: 'Hunk 1',
       },
       {
         id: 'hunk-2-change-1',
         from: HEADER_ROWS * 2 + 5,
         to: HEADER_ROWS * 2 + 8,
         tone: 'changed',
-        label: 'Hunk 2',
       },
     ]);
   });
 
   it('el contexto del archivo completo empuja las marcas pero no pone ninguna', () => {
     const blocks = fileBlocks(fileLines, [simple]);
-    const { markers } = hunkMarkers(blocks, 'added', () => 'Hunk', false);
+    const { markers } = hunkMarkers(blocks, 'added', false);
 
     expect(markers).toHaveLength(1);
     // Nueve líneas antes del hunk y una de contexto dentro de él.
@@ -497,16 +491,12 @@ describe('las marcas de la barra', () => {
 
   it('permite calcular el tono de cada tramo por sus líneas modificadas', () => {
     const blocks = hunkBlocks([simple, uneven]);
-    const { markers } = hunkMarkers(
-      blocks,
-      (_block, changedRows) => {
-        const added = changedRows.some((row) => row.kind === 'added');
-        const removed = changedRows.some((row) => row.kind === 'removed');
+    const { markers } = hunkMarkers(blocks, (changedRows) => {
+      const added = changedRows.some((row) => row.kind === 'added');
+      const removed = changedRows.some((row) => row.kind === 'removed');
 
-        return added && removed ? 'mixed' : added ? 'added' : 'removed';
-      },
-      () => 'Hunk',
-    );
+      return added && removed ? 'mixed' : added ? 'added' : 'removed';
+    });
 
     expect(markers.map((marker) => marker.tone)).toEqual(['mixed', 'mixed']);
   });
@@ -521,7 +511,7 @@ describe('las marcas de la barra', () => {
         line('removed', 'segundo', 11, null),
       ],
     };
-    const { markers } = hunkMarkers(hunkBlocks([separated]), 'changed', () => 'Hunk');
+    const { markers } = hunkMarkers(hunkBlocks([separated]), 'changed');
 
     expect(markers).toEqual([
       {
@@ -529,14 +519,12 @@ describe('las marcas de la barra', () => {
         from: HEADER_ROWS,
         to: HEADER_ROWS + 1,
         tone: 'changed',
-        label: 'Hunk',
       },
       {
         id: 'hunk-separated-change-2',
         from: HEADER_ROWS + 2,
         to: HEADER_ROWS + 3,
         tone: 'changed',
-        label: 'Hunk',
       },
     ]);
   });

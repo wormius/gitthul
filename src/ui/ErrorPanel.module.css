@@ -7,6 +7,7 @@
   background-color: var(--surface-danger);
   border: var(--border-width) solid var(--border-danger);
   border-radius: var(--radius-md);
+  box-shadow: inset 2px 0 0 var(--text-danger);
 }
 
 .title {
@@ -18,6 +19,7 @@
 
 .cause {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
   line-height: var(--line-height-ui);
 }

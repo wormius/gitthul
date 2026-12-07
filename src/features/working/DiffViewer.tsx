@@ -1,6 +1,14 @@
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
 
 import { GitErrorPanel } from '@app/GitErrorPanel';
 import { usePorts } from '@app/PortsContext';
@@ -149,17 +157,6 @@ function markerToneOfRows(rows: readonly DiffRow[]): MarkerTone {
   return 'neutral';
 }
 
-function markerToneLabel(tone: MarkerTone, t: ReturnType<typeof useI18n>['t']): string {
-  if (tone === 'added') return t('working.diff.marker.added');
-  if (tone === 'removed') return t('working.diff.marker.removed');
-  if (tone === 'mixed') return t('working.diff.marker.mixed');
-  return t('working.diff.marker.neutral');
-}
-
-function diffMarkerTone(_block: DiffBlock, rows: readonly DiffRow[]): MarkerTone {
-  return markerToneOfRows(rows);
-}
-
 /** Qué líneas de la nueva versión hay marcadas dentro de un bloque. */
 interface LineSelection {
   block: string;
@@ -185,7 +182,9 @@ export function DiffViewer({ repoId, diff, actions, status, onClose }: DiffViewe
 
   const options = useWorkingStore((state) => state.diffOptions);
   const setOptions = useWorkingStore((state) => state.setDiffOptions);
-  const historyOpen = useWorkingStore((state) => state.fileHistory?.path === diff.path);
+  const historyOpen = useWorkingStore(
+    (state) => state.fileHistory?.path === (diff.historyPath ?? diff.path),
+  );
   const toggleFileHistory = useWorkingStore((state) => state.toggleDiffFileHistory);
 
   const { path, source } = diff;
@@ -373,7 +372,6 @@ export function DiffViewer({ repoId, diff, actions, status, onClose }: DiffViewe
                 ? null
                 : stageDirectionOf(source)
             }
-            tone={diffMarkerTone}
             selection={selection}
             onSelection={setSelection}
             viewport={viewport}
@@ -487,7 +485,6 @@ interface DiffBodyProps {
   source: DiffSource;
   encoding: string;
   direction: StageDirection | null;
-  tone: (block: DiffBlock, rows: readonly DiffRow[]) => MarkerTone;
   selection: LineSelection | null;
   onSelection: (selection: LineSelection | null) => void;
   viewport: { from: number; to: number } | null;
@@ -504,7 +501,6 @@ function DiffBody({
   source,
   encoding,
   direction,
-  tone,
   selection,
   onSelection,
   viewport,
@@ -609,22 +605,7 @@ function DiffBody({
     return { from: from + 1, to: to + 1 };
   }, [blocks, consolidated, options.columns]);
 
-  const markers = useMemo(
-    () =>
-      hunkMarkers(
-        blocks,
-        tone,
-        (block, rows) =>
-          t('working.diff.marker', {
-            number: block.number,
-            from: block.hunk?.newStart ?? 0,
-            to: (block.hunk?.newStart ?? 0) + (block.hunk?.newLines ?? 0),
-            change: markerToneLabel(markerToneOfRows(rows), t),
-          }),
-        !whole,
-      ),
-    [blocks, t, tone, whole],
-  );
+  const markers = useMemo(() => hunkMarkers(blocks, markerToneOfRows, !whole), [blocks, whole]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -723,6 +704,23 @@ function DiffBody({
       to: (element.scrollTop + element.clientHeight) * rows,
     });
   }, [markers.total, onViewport, scrollRef]);
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || options.content !== 'diff' || blocks.length === 0) return;
+
+    onScroll();
+    if (typeof ResizeObserver === 'undefined') return;
+
+    // CodeMirror puede ajustar el alto del documento después de montarse.
+    // La pista necesita la medida actual incluso antes del primer scroll.
+    const observer = new ResizeObserver(() => {
+      if (scrollRef.current === element) onScroll();
+    });
+    observer.observe(element);
+    for (const child of element.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [blocks, onScroll, options.content, scrollRef, splitOwnsScroll]);
 
   const attachPrimaryScroller = useCallback(
     (element: HTMLDivElement | null) => {
@@ -844,9 +842,6 @@ function DiffBody({
         total={markers.total}
         {...(viewport === null ? {} : { viewport })}
         onSeek={onSeek}
-        onSelect={(marker) => {
-          onSeek(marker.from);
-        }}
       />
     </div>
   );
@@ -873,6 +868,36 @@ interface DiffBlockViewProps {
   selection: readonly LineRef[];
   onSelection: (selection: LineSelection | null) => void;
   actions: WorkingActions;
+}
+
+/** Cambia el foco antes de que CodeMirror calcule la selección del clic. */
+function focusDiffColumn(event: MouseEvent<HTMLDivElement>) {
+  const { target } = event;
+  if (event.button !== 0 || !(target instanceof Element) || !target.closest('.cm-line')) return;
+
+  const content = target.closest<HTMLElement>('[contenteditable]');
+  if (
+    !content?.matches('.cm-content[contenteditable="false"]') ||
+    content === content.ownerDocument.activeElement
+  ) {
+    return;
+  }
+
+  // Si el navegador desplaza el contenido al enfocar la selección previa,
+  // recuperar la posición antes de resolver las coordenadas del clic.
+  const scrollPositions = [
+    content.closest<HTMLElement>('.cm-scroller'),
+    content.closest<HTMLElement>(`.${styles.horizontalPane}`),
+    content.closest<HTMLElement>(`.${styles.diffScroll}`),
+  ].flatMap((element) =>
+    element ? [{ element, top: element.scrollTop, left: element.scrollLeft }] : [],
+  );
+
+  content.focus({ preventScroll: true });
+  for (const { element, top, left } of scrollPositions) {
+    if (element.scrollTop !== top) element.scrollTop = top;
+    if (element.scrollLeft !== left) element.scrollLeft = left;
+  }
 }
 
 /**
@@ -1210,7 +1235,7 @@ function DiffBlockView({
 
   const body =
     left !== null && right !== null ? (
-      <div className={styles.sides}>
+      <div className={styles.sides} onMouseDownCapture={focusDiffColumn}>
         {surface(
           left,
           t('working.diff.old', { path, from }),

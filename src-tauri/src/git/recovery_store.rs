@@ -364,10 +364,12 @@ struct Snapshot {
     checkpoint: Checkpoint,
     protected: bool,
     bytes: u64,
+    local_bytes: u64,
     contents: BTreeSet<PathBuf>,
 }
 struct Bucket {
     snapshots: Vec<Snapshot>,
+    shared_sizes: HashMap<PathBuf, u64>,
     bytes: u64,
     uncertain: bool,
 }
@@ -396,9 +398,48 @@ fn directory_bytes(path: &Path) -> Result<u64, UndoError> {
     }
     Ok(total)
 }
+
+fn scan_shared_contents(path: &Path, uncertain: &mut bool) -> HashMap<PathBuf, u64> {
+    let mut sizes = HashMap::new();
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return sizes,
+        _ => {
+            *uncertain = true;
+            return sizes;
+        }
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        *uncertain = true;
+        return sizes;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            *uncertain = true;
+            continue;
+        };
+        let path = entry.path();
+        let Ok(size) = regular_size(&path) else {
+            *uncertain = true;
+            continue;
+        };
+        let name = entry.file_name();
+        let digest = name.to_string_lossy();
+        if digest.len() != 40
+            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || super::undo_checkpoint::digest(&path).map_or(true, |actual| actual != digest)
+        {
+            *uncertain = true;
+        }
+        sizes.insert(path, size);
+    }
+    sizes
+}
+
 fn scan_bucket(path: &Path) -> Bucket {
     let mut result = Bucket {
         snapshots: Vec::new(),
+        shared_sizes: HashMap::new(),
         bytes: 0,
         uncertain: false,
     };
@@ -414,7 +455,11 @@ fn scan_bucket(path: &Path) -> Bucket {
         Ok(bytes) => result.bytes = bytes,
         Err(_) => result.uncertain = true,
     }
-    let mut checked_contents = BTreeSet::new();
+    // Validate the shared objects before opening manifests. Each manifest may
+    // still point to local images, which get checked when first referenced.
+    let shared = path.join("contents");
+    result.shared_sizes = scan_shared_contents(&shared, &mut result.uncertain);
+    let mut checked_contents = result.shared_sizes.keys().cloned().collect();
     let Ok(entries) = fs::read_dir(path) else {
         result.uncertain = true;
         return result;
@@ -430,35 +475,6 @@ fn scan_bucket(path: &Path) -> Bucket {
             continue;
         };
         if name == "contents" {
-            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-                result.uncertain = true;
-                continue;
-            };
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                result.uncertain = true;
-                continue;
-            }
-            let Ok(contents) = fs::read_dir(entry.path()) else {
-                result.uncertain = true;
-                continue;
-            };
-            for content in contents {
-                let Ok(content) = content else {
-                    result.uncertain = true;
-                    continue;
-                };
-                let digest = content.file_name();
-                let digest = digest.to_string_lossy();
-                if digest.len() != 40
-                    || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-                    || regular_size(&content.path()).is_err()
-                    || super::undo_checkpoint::digest(&content.path())
-                        .map_or(true, |actual| actual != digest)
-                {
-                    result.uncertain = true;
-                }
-                checked_contents.insert(content.path());
-            }
             continue;
         }
         if !valid_checkpoint(name) {
@@ -498,13 +514,13 @@ fn scan_bucket(path: &Path) -> Bucket {
         let contents: BTreeSet<_> = checkpoint
             .recovery_backups()
             .into_iter()
-            .filter(|backup| backup.parent() == Some(path.join("contents").as_path()))
+            .filter(|backup| backup.parent() == Some(shared.as_path()))
             .collect();
         let mut bytes = local_bytes;
         for content in &contents {
-            match regular_size(content) {
-                Ok(size) => bytes = bytes.saturating_add(size),
-                Err(_) => result.uncertain = true,
+            match result.shared_sizes.get(content) {
+                Some(size) => bytes = bytes.saturating_add(*size),
+                None => result.uncertain = true,
             }
         }
         // A restoration journal can reference another snapshot and shared contents.
@@ -518,6 +534,7 @@ fn scan_bucket(path: &Path) -> Bucket {
             checkpoint,
             protected,
             bytes,
+            local_bytes,
             contents,
         });
     }
@@ -588,6 +605,7 @@ fn buckets(root: &Path) -> Result<Vec<(PathBuf, Bucket)>, UndoError> {
                 entry.path(),
                 Bucket {
                     snapshots: Vec::new(),
+                    shared_sizes: HashMap::new(),
                     bytes: 0,
                     uncertain: true,
                 },
@@ -670,34 +688,35 @@ fn retained_bytes(bucket: &Bucket, removed: &BTreeSet<usize>) -> Result<u64, Und
         if removed.contains(&index) {
             continue;
         }
-        total = total.saturating_add(directory_bytes(&snapshot.path)?);
-        contents.extend(snapshot.contents.iter().cloned());
+        total = total.saturating_add(snapshot.local_bytes);
+        contents.extend(snapshot.contents.iter());
     }
     for content in contents {
-        total = total.saturating_add(regular_size(&content)?);
+        total = total.saturating_add(*bucket.shared_sizes.get(content).ok_or(UndoError::Stale)?);
     }
     Ok(total)
 }
 fn collect_contents(
     path: &Path,
-    snapshots: &[Snapshot],
+    bucket: &Bucket,
     removed: &BTreeSet<usize>,
 ) -> Result<(), UndoError> {
     let contents = path.join("contents");
     if !contents.exists() {
         return Ok(());
     }
-    let reachable: BTreeSet<_> = snapshots
+    let reachable: BTreeSet<_> = bucket
+        .snapshots
         .iter()
         .enumerate()
         .filter(|(index, _)| !removed.contains(index))
-        .flat_map(|(_, snapshot)| snapshot.contents.iter().cloned())
+        .flat_map(|(_, snapshot)| snapshot.contents.iter())
         .collect();
     for entry in fs::read_dir(&contents).map_err(|_| UndoError::GitFailed)? {
-        let entry = entry.map_err(|_| UndoError::GitFailed)?;
-        regular_size(&entry.path())?;
-        if !reachable.contains(&entry.path()) {
-            fs::remove_file(entry.path()).map_err(|_| UndoError::GitFailed)?;
+        let entry = entry.map_err(|_| UndoError::GitFailed)?.path();
+        if bucket.shared_sizes.contains_key(&entry) && !reachable.contains(&entry) {
+            regular_size(&entry)?;
+            fs::remove_file(entry).map_err(|_| UndoError::GitFailed)?;
         }
     }
     sync_directory(&contents)
@@ -723,11 +742,15 @@ pub(super) fn clear_cache() -> Result<RecoveryCleanup, UndoError> {
         },
     )
 }
+fn retention_cutoff(policy: &RecoveryPolicy) -> u64 {
+    now().saturating_sub(policy.max_age_days.saturating_mul(86_400_000))
+}
+
 fn cleanup_buckets(
     selected: Vec<(PathBuf, Bucket)>,
     policy: RecoveryPolicy,
 ) -> Result<RecoveryCleanup, UndoError> {
-    let cutoff = now().saturating_sub(policy.max_age_days.saturating_mul(86_400_000));
+    let cutoff = retention_cutoff(&policy);
     let mut result = RecoveryCleanup::default();
     for (path, bucket) in selected {
         result.protected_checkpoints += bucket
@@ -764,7 +787,7 @@ fn cleanup_buckets(
         for index in &removed {
             fs::remove_dir_all(&bucket.snapshots[*index].path).map_err(|_| UndoError::GitFailed)?;
         }
-        collect_contents(&path, &bucket.snapshots, &removed)?;
+        collect_contents(&path, &bucket, &removed)?;
         sync_directory(&path)?;
         result.removed_checkpoints += removed.len();
         result.removed_bytes = result
@@ -774,7 +797,95 @@ fn cleanup_buckets(
     Ok(result)
 }
 
-static AUTO_CLEANED: OnceLock<Mutex<HashMap<PathBuf, std::time::Instant>>> = OnceLock::new();
+/// Check only the retention limits. Explicit cleanup still verifies all data
+/// and collects unreachable contents even when the bucket is within budget.
+fn automatic_cleanup_needed(path: &Path, policy: &RecoveryPolicy) -> Result<bool, UndoError> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        recovery: RecoveryMetadata,
+    }
+
+    if !fs::symlink_metadata(path)
+        .map_err(|_| UndoError::GitFailed)?
+        .is_dir()
+    {
+        return Err(UndoError::Stale);
+    }
+
+    let cutoff = retention_cutoff(policy);
+    let mut checkpoints = HashMap::new();
+    for entry in fs::read_dir(path).map_err(|_| UndoError::GitFailed)? {
+        let entry = entry.map_err(|_| UndoError::GitFailed)?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(UndoError::Stale)?;
+        if !entry
+            .file_type()
+            .map_err(|_| UndoError::GitFailed)?
+            .is_dir()
+        {
+            return Err(UndoError::Stale);
+        }
+        if name == "contents" {
+            continue;
+        }
+        if !valid_checkpoint(name) {
+            return Err(UndoError::Stale);
+        }
+        let directory = entry.path();
+        if directory
+            .join("restoring-from.json")
+            .try_exists()
+            .map_err(|_| UndoError::GitFailed)?
+        {
+            return Err(UndoError::Stale);
+        }
+        let manifest = directory.join("manifest.json");
+        if regular_size(&manifest)? > 64 * 1024 * 1024 {
+            return Err(UndoError::Stale);
+        }
+        let bytes = fs::read(manifest).map_err(|_| UndoError::GitFailed)?;
+        let Manifest { recovery } = serde_json::from_slice(&bytes).map_err(|_| UndoError::Stale)?;
+        if recovery.version != 1
+            || recovery.created_at == 0
+            || !matches!(recovery.state.as_str(), "pending" | "completed" | "legacy")
+        {
+            return Err(UndoError::Stale);
+        }
+        let protected = recovery.state != "completed" || is_live(&directory);
+        checkpoints.insert(name.to_owned(), (recovery, protected));
+    }
+
+    for (name, (recovery, protected)) in &checkpoints {
+        let mut protected = *protected;
+        if let Some(related) = &recovery.related_checkpoint {
+            let (other, other_protected) = checkpoints.get(related).ok_or(UndoError::Stale)?;
+            if related == name
+                || other.related_checkpoint.as_ref() != Some(name)
+                || recovery.state != "completed"
+                || other.state != "completed"
+            {
+                return Err(UndoError::Stale);
+            }
+            protected |= *other_protected;
+        }
+        if !protected
+            && (checkpoints.len() > policy.max_checkpoints || recovery.created_at < cutoff)
+        {
+            return Ok(true);
+        }
+    }
+
+    // File sizes include unreachable contents. If those alone put the bucket
+    // over budget, the strict pass can reclaim them without removing snapshots.
+    Ok(directory_bytes(path)? > policy.max_mi_b.saturating_mul(1024 * 1024))
+}
+
+enum AutomaticCleanup {
+    Running,
+    Finished(std::time::Instant),
+}
+
+static AUTO_CLEANED: OnceLock<Mutex<HashMap<PathBuf, AutomaticCleanup>>> = OnceLock::new();
 pub(super) fn cleanup_for_repository(repository: &Path) {
     if !policy().auto_cleanup {
         return;
@@ -802,20 +913,31 @@ fn cleanup_bucket_path(bucket: PathBuf) {
     if bucket.parent() != Some(root.as_path()) {
         return;
     }
-    let mut cleaned = AUTO_CLEANED
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if cleaned
-        .get(&bucket)
-        .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(2))
+    let attempts = AUTO_CLEANED.get_or_init(|| Mutex::new(HashMap::new()));
     {
-        return;
+        let mut attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+        match attempts.get(&bucket) {
+            Some(AutomaticCleanup::Running) => return,
+            Some(AutomaticCleanup::Finished(last))
+                if last.elapsed() < std::time::Duration::from_secs(2) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        attempts.insert(bucket.clone(), AutomaticCleanup::Running);
     }
-    cleaned.insert(bucket.clone(), std::time::Instant::now());
-    drop(cleaned);
-    let _guard = lock();
-    let _ = cleanup_buckets(vec![(bucket.clone(), scan_bucket(&bucket))], policy());
+    {
+        let _guard = lock();
+        let policy = policy();
+        if policy.auto_cleanup && !matches!(automatic_cleanup_needed(&bucket, &policy), Ok(false)) {
+            let _ = cleanup_buckets(vec![(bucket.clone(), scan_bucket(&bucket))], policy);
+        }
+    }
+    attempts.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        bucket,
+        AutomaticCleanup::Finished(std::time::Instant::now()),
+    );
 }
 
 #[cfg(test)]
@@ -868,7 +990,7 @@ pub(super) fn remove(id: &str) -> Result<RecoveryCleanup, UndoError> {
     }
     fs::remove_dir_all(&directory).map_err(|_| UndoError::GitFailed)?;
     let removed = BTreeSet::from([index]);
-    collect_contents(&bucket_path, &bucket.snapshots, &removed)?;
+    collect_contents(&bucket_path, &bucket, &removed)?;
     sync_directory(&bucket_path)?;
     Ok(RecoveryCleanup {
         removed_checkpoints: 1,
@@ -1153,6 +1275,197 @@ mod tests {
         assert_eq!(remove(&id).unwrap().removed_checkpoints, 1);
         assert!(list().unwrap().entries.is_empty());
     }
+
+    #[test]
+    fn automatic_cleanup_preflight_checks_count_size_and_completed_age() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repo = repository(temporary.path(), "repo");
+        let policy = policy_without_auto();
+        let _guard = test_store(temporary.path().join("data"), policy.clone()).unwrap();
+        let first = Checkpoint::capture(&repo, &[]).unwrap();
+        first.recovery_complete_preview().unwrap();
+        let pending = Checkpoint::capture(&repo, &[]).unwrap();
+        let bucket = first.recovery_directory().parent().unwrap().to_owned();
+        let count_limit = RecoveryPolicy {
+            max_checkpoints: 1,
+            ..policy.clone()
+        };
+        assert!(!automatic_cleanup_needed(&bucket, &policy).unwrap());
+        assert!(!automatic_cleanup_needed(&bucket, &count_limit).unwrap());
+
+        let large = bucket.join("contents").join("0".repeat(40));
+        fs::File::create(&large)
+            .unwrap()
+            .set_len(1024 * 1024)
+            .unwrap();
+        assert!(automatic_cleanup_needed(
+            &bucket,
+            &RecoveryPolicy {
+                max_mi_b: 1,
+                ..policy.clone()
+            },
+        )
+        .unwrap());
+        fs::remove_file(large).unwrap();
+
+        let manifest = first.recovery_directory().join("manifest.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let created_at = data["recovery"]["createdAt"].clone();
+        data["recovery"]["createdAt"] = 1.into();
+        write_json(&manifest, &data).unwrap();
+        assert!(!automatic_cleanup_needed(&bucket, &policy).unwrap());
+        drop(first);
+        assert!(automatic_cleanup_needed(&bucket, &policy).unwrap());
+        data["recovery"]["createdAt"] = created_at;
+        write_json(&manifest, &data).unwrap();
+        assert!(automatic_cleanup_needed(&bucket, &count_limit).unwrap());
+        fs::write(manifest, b"malformed").unwrap();
+        assert!(automatic_cleanup_needed(&bucket, &policy).is_err());
+        assert!(pending.recovery_directory().exists());
+    }
+
+    #[test]
+    fn automatic_cleanup_considers_the_live_partner_of_an_excess_checkpoint() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repo = repository(temporary.path(), "repo");
+        let policy = RecoveryPolicy {
+            max_checkpoints: 1,
+            ..policy_without_auto()
+        };
+        let _guard = test_store(temporary.path().join("data"), policy.clone()).unwrap();
+        let first = Checkpoint::capture(&repo, &[]).unwrap();
+        let second = Checkpoint::capture(&repo, &[]).unwrap();
+        Checkpoint::recovery_complete_pair(&first, &second, "undo.reset").unwrap();
+        let bucket = first.recovery_directory().parent().unwrap().to_owned();
+
+        drop(first);
+        assert!(!automatic_cleanup_needed(&bucket, &policy).unwrap());
+        drop(second);
+        assert!(automatic_cleanup_needed(&bucket, &policy).unwrap());
+    }
+
+    #[test]
+    fn automatic_cleanup_within_budget_leaves_orphans_for_explicit_cleanup() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repo = repository(temporary.path(), "repo");
+        let _guard = test_store(temporary.path().join("data"), policy_without_auto()).unwrap();
+        let checkpoint = Checkpoint::capture(&repo, &[]).unwrap();
+        let bucket = checkpoint.recovery_directory().parent().unwrap().to_owned();
+        let content = temporary.path().join("orphan");
+        fs::write(&content, b"unreachable content").unwrap();
+        let digest = super::super::undo_checkpoint::digest(&content).unwrap();
+        let orphan = bucket.join("contents").join(digest);
+        fs::rename(content, &orphan).unwrap();
+
+        update_policy(RecoveryPolicy::default()).unwrap();
+        cleanup_bucket_path(bucket);
+        assert!(orphan.exists());
+        assert_eq!(cleanup().unwrap().removed_checkpoints, 0);
+        assert!(!orphan.exists());
+        assert!(checkpoint.recovery_directory().exists());
+    }
+
+    #[test]
+    fn cleanup_collects_only_shared_contents_seen_in_the_strict_scan() {
+        let temporary = tempfile::tempdir().unwrap();
+        let repo = repository(temporary.path(), "repo");
+        let _guard = test_store(temporary.path().join("data"), policy_without_auto()).unwrap();
+        let checkpoint = Checkpoint::capture(&repo, &[]).unwrap();
+        let bucket = checkpoint.recovery_directory().parent().unwrap();
+        let scanned = scan_bucket(bucket);
+        assert!(!scanned.uncertain);
+        let new_content = temporary.path().join("new-content");
+        fs::write(&new_content, b"added after validation").unwrap();
+        let digest = super::super::undo_checkpoint::digest(&new_content).unwrap();
+        let new_content_path = bucket.join("contents").join(digest);
+        fs::rename(new_content, &new_content_path).unwrap();
+
+        collect_contents(bucket, &scanned, &BTreeSet::new()).unwrap();
+        assert!(new_content_path.exists());
+        assert_eq!(cleanup().unwrap().removed_checkpoints, 0);
+        assert!(!new_content_path.exists());
+    }
+
+    #[test]
+    fn automatic_cleanup_over_budget_still_validates_contents_and_protects_pending_points() {
+        for corrupt in [false, true] {
+            let temporary = tempfile::tempdir().unwrap();
+            let repo = repository(temporary.path(), "repo");
+            let _guard = test_store(temporary.path().join("data"), policy_without_auto()).unwrap();
+            let complete = Checkpoint::capture(&repo, &[]).unwrap();
+            complete.recovery_complete_preview().unwrap();
+            let completed_path = complete.recovery_directory().to_owned();
+            let pending_path = Checkpoint::capture(&repo, &[])
+                .unwrap()
+                .recovery_directory()
+                .to_owned();
+            let bucket = completed_path.parent().unwrap().to_owned();
+            drop(complete);
+
+            if corrupt {
+                let content = fs::read_dir(bucket.join("contents"))
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                fs::write(content.path(), b"does not match its digest").unwrap();
+            }
+            update_policy(RecoveryPolicy {
+                max_checkpoints: 1,
+                ..RecoveryPolicy::default()
+            })
+            .unwrap();
+            cleanup_bucket_path(bucket);
+
+            assert_eq!(completed_path.exists(), corrupt);
+            assert!(pending_path.exists());
+        }
+    }
+
+    #[test]
+    fn automatic_cleanup_skips_running_and_recent_attempts() {
+        use std::time::{Duration, Instant};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let repo = repository(temporary.path(), "repo");
+        let _guard = test_store(temporary.path().join("data"), policy_without_auto()).unwrap();
+        let complete = Checkpoint::capture(&repo, &[]).unwrap();
+        complete.recovery_complete_preview().unwrap();
+        let completed_path = complete.recovery_directory().to_owned();
+        let pending = Checkpoint::capture(&repo, &[]).unwrap();
+        let bucket = completed_path.parent().unwrap().to_owned();
+        drop(complete);
+
+        update_policy(RecoveryPolicy {
+            max_checkpoints: 1,
+            ..RecoveryPolicy::default()
+        })
+        .unwrap();
+        let attempts = AUTO_CLEANED.get_or_init(|| Mutex::new(HashMap::new()));
+        let expired = Instant::now() - Duration::from_secs(3);
+        for attempt in [
+            AutomaticCleanup::Running,
+            AutomaticCleanup::Finished(Instant::now()),
+        ] {
+            attempts.lock().unwrap().insert(bucket.clone(), attempt);
+            cleanup_bucket_path(bucket.clone());
+            assert!(completed_path.exists());
+        }
+        attempts
+            .lock()
+            .unwrap()
+            .insert(bucket.clone(), AutomaticCleanup::Finished(expired));
+        let started = Instant::now();
+        cleanup_bucket_path(bucket.clone());
+        assert!(!completed_path.exists());
+        assert!(pending.recovery_directory().exists());
+        assert!(matches!(
+            attempts.lock().unwrap().get(&bucket),
+            Some(AutomaticCleanup::Finished(finished)) if *finished >= started
+        ));
+    }
+
     #[test]
     fn completed_retention_uses_count_and_age_and_collects_only_unreachable_contents() {
         let temporary = tempfile::tempdir().unwrap();

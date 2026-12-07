@@ -31,6 +31,8 @@ import { Button } from '@ui/Button';
 import { IconButton } from '@ui/IconButton';
 import { SplitPane } from '@ui/SplitPane';
 
+import { initialWorkingRatios } from './workingLayout';
+
 import { BranchNameDialog } from './BranchNameDialog';
 import { CommitDetails } from './CommitDetails';
 import { CommitSequenceDialog } from './CommitSequenceDialog';
@@ -89,7 +91,7 @@ function resolutionOperationKey(
   const { operation } = data.repository;
   if (operation.kind !== 'none' && operation.kind !== 'bisect') {
     return JSON.stringify([
-      operation.kind,
+      operation.kind === 'cherryPick' && operation.noCommit ? 'cherryPickNoCommit' : operation.kind,
       operation.source,
       operation.target,
       operation.sha ?? '',
@@ -116,6 +118,7 @@ function resolutionOperationKey(
  * cuando una de ellas devuelve referencias nuevas.
  */
 export function WorkingView({ base }: WorkingViewProps) {
+  const [initialRatios] = useState(() => initialWorkingRatios(window.innerWidth));
   const repoName = useRepositoryName(base.repoId, base.repoName);
   const searchNavigation = useShellStore((state) => state.searchNavigation);
   useEffect(() => {
@@ -154,6 +157,7 @@ export function WorkingView({ base }: WorkingViewProps) {
   const dialog = useWorkingStore((state) => state.dialog);
   const fileHistory = useWorkingStore((state) => state.fileHistory);
   const diff = useWorkingStore((state) => state.diff);
+  const openDiff = useWorkingStore((state) => state.openDiff);
   const closeDiff = useWorkingStore((state) => state.closeDiff);
   const closeDialog = useWorkingStore((state) => state.closeDialog);
   const closeFileHistory = useWorkingStore((state) => state.closeFileHistory);
@@ -337,6 +341,13 @@ export function WorkingView({ base }: WorkingViewProps) {
 
   const refs = patch.refs ?? loaded?.refs ?? null;
   const status = patch.status ?? loaded?.status ?? null;
+  const repository = patch.repository ?? loaded?.repository ?? null;
+  const cherryPickNoCommit =
+    repository?.operation.kind === 'cherryPick' && repository.operation.noCommit === true;
+  const cherryPickPendingCommitCount =
+    repository?.operation.kind === 'cherryPick'
+      ? repository.operation.pendingCommitCount
+      : undefined;
   const undoStack = useMemo(
     () => patch.undoStack ?? loaded?.undoStack ?? { undo: [], redo: [] },
     [loaded?.undoStack, patch.undoStack],
@@ -411,7 +422,9 @@ export function WorkingView({ base }: WorkingViewProps) {
       })(),
       remoteNames: refs.remotes.map((remote) => remote.name),
       stagedCount: status.staged.length,
-      canAmend: refs.head.sha !== '' && loaded.repository.operation.kind === 'none',
+      canAmend: refs.head.sha !== '' && repository?.operation.kind === 'none',
+      cherryPickNoCommit,
+      cherryPickPendingCommitCount,
       hasWip: !status.clean,
       stashes: refs.stashes,
       trackedCount: status.conflicted.length + status.unstaged.length,
@@ -420,7 +433,16 @@ export function WorkingView({ base }: WorkingViewProps) {
       redoEntry: undoStack.redo[0],
       redoCount: undoStack.redo[0]?.undoable ? undoStack.redo.length : 0,
     });
-  }, [loaded, refs, setContext, status, undoStack]);
+  }, [
+    cherryPickNoCommit,
+    cherryPickPendingCommitCount,
+    loaded,
+    refs,
+    repository,
+    setContext,
+    status,
+    undoStack,
+  ]);
 
   /*
    * Resolver — F3.1. Vive aquí porque aquí están los puertos: el registro de
@@ -434,14 +456,13 @@ export function WorkingView({ base }: WorkingViewProps) {
   const restoreResolved = useResolveStore((state) => state.restoreResolved);
   const unmarkResolved = useResolveStore((state) => state.unmarkResolved);
   const markAutoResolved = useResolveStore((state) => state.markAutoResolved);
-  const autoResolveDone = useResolveStore((state) => state.autoResolveDone);
-  const setAutoResolveDone = useResolveStore((state) => state.setAutoResolveDone);
   const unresolveRequest = useResolveStore((state) => state.unresolveRequest);
   const clearUnresolveRequest = useResolveStore((state) => state.clearUnresolveRequest);
   const revertRequest = useResolveStore((state) => state.revertRequest);
   const clearRevertRequest = useResolveStore((state) => state.clearRevertRequest);
   const autoRequest = useResolveStore((state) => state.autoRequest);
   const unloadResolve = useResolveStore((state) => state.unload);
+  const activeResolution = useRef<{ key: string | null }>({ key: null });
 
   const markConflictsResolved = useCallback(
     (paths: readonly string[]) => {
@@ -473,45 +494,37 @@ export function WorkingView({ base }: WorkingViewProps) {
     [applyStatus, base.repoId, git, markResolved],
   );
 
-  useEffect(() => {
-    if (!status) return;
+  const runAutoResolve = useCallback(() => {
+    const operation = activeResolution.current;
+    void git
+      .autoResolve(base.repoId)
+      .then(async ({ resolved, status: next }) => {
+        if (activeResolution.current !== operation) return;
 
-    setResolveCounts({
-      conflicted: status.conflicted.length,
-      resolved: status.staged.filter((change) => resolvedPaths.has(change.path)).length,
-    });
-  }, [resolvedPaths, setResolveCounts, status]);
+        markAutoResolved(resolved.map((entry) => entry.path));
+        applyStatus(next);
 
-  /*
-   * CU-2: la autoresolución corre sola al entrar, y **una sola vez por
-   * operación**. Si no resuelve nada no se dice nada: un aviso de «no pude
-   * hacer nada por ti» es ruido.
-   */
-  useEffect(() => {
-    if (autoResolveDone || status === null || status.conflicted.length === 0) return;
+        for (const entry of resolved) {
+          const file = await git.readFile(base.repoId, entry.path);
+          if (activeResolution.current !== operation) return;
+          const text = file.text ?? '';
+          const lines = text === '' ? [] : text.replace(/\n$/, '').split('\n');
 
-    setAutoResolveDone(true);
-
-    void (async () => {
-      const { resolved, status: next } = await git.autoResolve(base.repoId);
-
-      markAutoResolved(resolved.map((entry) => entry.path));
-      applyStatus(next);
-
-      for (const entry of resolved) {
-        const file = await git.readFile(base.repoId, entry.path);
-        const text = file.text ?? '';
-        const lines = text === '' ? [] : text.replace(/\n$/, '').split('\n');
-
-        useResolveStore.getState().setDraft(
-          entry.path,
-          text,
-          lines.map(() => 'context' as const),
-        );
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoResolveDone, status]);
+          useResolveStore.getState().setDraft(
+            entry.path,
+            text,
+            lines.map(() => 'context' as const),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (activeResolution.current !== operation || isCancelled(error)) return;
+        const described = describeError(toGitOperationError(error));
+        useShellStore
+          .getState()
+          .setStatus({ tone: 'danger', key: described.titleKey, params: described.params });
+      });
+  }, [applyStatus, base.repoId, git, markAutoResolved]);
 
   const unresolveConflicts = useCallback(
     async (paths: readonly string[]) => {
@@ -574,30 +587,6 @@ export function WorkingView({ base }: WorkingViewProps) {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revertRequest]);
-
-  useEffect(() => {
-    if (autoRequest === 0) return;
-
-    void (async () => {
-      const { resolved, status: next } = await git.autoResolve(base.repoId);
-
-      markAutoResolved(resolved.map((entry) => entry.path));
-      applyStatus(next);
-
-      for (const entry of resolved) {
-        const file = await git.readFile(base.repoId, entry.path);
-        const text = file.text ?? '';
-        const lines = text === '' ? [] : text.replace(/\n$/, '').split('\n');
-
-        useResolveStore.getState().setDraft(
-          entry.path,
-          text,
-          lines.map(() => 'context' as const),
-        );
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRequest]);
 
   const openConflict = useResolveStore((state) => state.openPath);
   const openResolved = useResolveStore((state) => state.openResolved);
@@ -876,10 +865,8 @@ export function WorkingView({ base }: WorkingViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cancelNetworkRequest]);
 
-  const repository = patch.repository ?? loaded?.repository ?? null;
   const resolutionKey =
     repository && refs && status ? resolutionOperationKey({ repository, refs, status }) : null;
-  const previousResolutionKey = useRef<string | null>(null);
   const operationInProgress =
     repository !== null &&
     repository.operation.kind !== 'none' &&
@@ -900,9 +887,9 @@ export function WorkingView({ base }: WorkingViewProps) {
 
   // Las decisiones de Resolver pertenecen únicamente a la operación Git vigente.
   useEffect(() => {
-    if (previousResolutionKey.current === resolutionKey) return;
+    if (activeResolution.current.key === resolutionKey) return;
 
-    previousResolutionKey.current = resolutionKey;
+    activeResolution.current = { key: resolutionKey };
     unloadResolve();
   }, [resolutionKey, unloadResolve]);
 
@@ -961,12 +948,46 @@ export function WorkingView({ base }: WorkingViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base.repoId, resolutionKey, restoreResolved]);
 
+  useEffect(() => {
+    if (!status) return;
+
+    setResolveCounts({
+      conflicted: status.conflicted.length,
+      resolved: status.staged.filter((change) => resolvedPaths.has(change.path)).length,
+    });
+  }, [resolutionKey, resolvedPaths, setResolveCounts, status]);
+
+  // La operación nueva limpia Resolver antes de que este efecto marque el intento.
+  useEffect(() => {
+    if (resolutionKey === null || !hasConflicts) return;
+    const state = useResolveStore.getState();
+    if (state.autoResolveDone) return;
+    state.setAutoResolveDone(true);
+    void runAutoResolve();
+  }, [hasConflicts, resolutionKey, runAutoResolve]);
+
+  useEffect(() => {
+    if (
+      resolutionKey === null ||
+      !autoRequest ||
+      useResolveStore.getState().autoRequest !== autoRequest
+    )
+      return;
+    void runAutoResolve();
+  }, [autoRequest, resolutionKey, runAutoResolve]);
+
   /*
    * Estas limpiezas van después de la suscripción de sesión: al desmontar,
    * primero se deja de persistir y luego se vacían las tiendas efímeras. De
    * otro modo, cerrar la ventana guardaría por accidente una lista vacía.
    */
-  useEffect(() => () => unloadResolve(), [unloadResolve]);
+  useEffect(
+    () => () => {
+      activeResolution.current = { key: null };
+      unloadResolve();
+    },
+    [unloadResolve],
+  );
 
   // CU-17: al perder el foco la pestaña se libera lo pesado, y con ello lo que
   // apuntaba a este repositorio en concreto — selección, diálogo, historial.
@@ -1133,15 +1154,17 @@ export function WorkingView({ base }: WorkingViewProps) {
                           })}
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => {
-                      markConflictsResolved(status.conflicted.map((file) => file.path));
-                    }}
-                  >
-                    {t('resolve.mark.all')}
-                  </Button>
+                  {hasConflicts && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        markConflictsResolved(status.conflicted.map((file) => file.path));
+                      }}
+                    >
+                      {t('resolve.mark.all')}
+                    </Button>
+                  )}
                 </div>
               }
             >
@@ -1162,7 +1185,7 @@ export function WorkingView({ base }: WorkingViewProps) {
             <OperationBanner
               operation={repository.operation}
               hasConflicts={(status?.conflicted.length ?? 0) > 0}
-              onContinue={actions.continueOperation}
+              onContinue={cherryPickNoCommit && resolving ? undefined : actions.continueOperation}
               onAbort={actions.abortOperation}
               onMarkAllResolved={() => {
                 markConflictsResolved(status?.conflicted.map((file) => file.path) ?? []);
@@ -1292,18 +1315,25 @@ export function WorkingView({ base }: WorkingViewProps) {
               : {
                   kind: 'operation' as const,
                   operation: operation.kind as 'merge' | 'rebase' | 'cherryPick' | 'revert',
+                  cherryPickNoCommit,
+                  pendingCommitCount: cherryPickPendingCommitCount,
                   onApply: actions.continueOperation,
                 })}
         />
       ) : fileHistory !== null ? (
         <FileHistoryPanel
           repoId={base.repoId}
+          headSha={refs?.head.sha ?? null}
           path={fileHistory.path}
           activeSha={fileHistory.at}
           openLatest={fileHistory.openLatest}
+          {...(diff?.source.kind === 'commit' &&
+          (diff.historyPath ?? diff.path) === fileHistory.path
+            ? { comparisonSha: diff.source.sha }
+            : {})}
           menuFor={commitMenuFor}
-          onOpenDiff={(sha) => {
-            actions.openDiff(fileHistory.path, { kind: 'commit', sha });
+          onOpenDiff={(sha, path) => {
+            openDiff({ path, source: { kind: 'commit', sha }, historyPath: fileHistory.path });
           }}
           onClose={closeFileHistory}
         />
@@ -1413,7 +1443,7 @@ export function WorkingView({ base }: WorkingViewProps) {
       <SplitPane
         label={t('working.split.refsLabel')}
         storageId="working.split"
-        defaultRatio={0.18}
+        defaultRatio={initialRatios.refs}
         minFirst={200}
         minSecond={640}
         collapsible="first"
@@ -1436,7 +1466,7 @@ export function WorkingView({ base }: WorkingViewProps) {
           <SplitPane
             label={t('working.split.detailsLabel')}
             storageId="working.details"
-            defaultRatio={0.72}
+            defaultRatio={initialRatios.details}
             minFirst={440}
             minSecond={280}
             collapsible="second"
@@ -1652,6 +1682,7 @@ function WorkingDialogHost({
     case 'deleteBranch':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.deleteBranch.title', { branch: dialog.branch })}
           description={t('working.dialog.deleteBranch.description', { branch: dialog.branch })}
           confirmLabel={t('working.dialog.deleteBranch.confirm', { branch: dialog.branch })}
@@ -1665,6 +1696,7 @@ function WorkingDialogHost({
     case 'deleteTag':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.deleteTag.title', { tag: dialog.tag })}
           description={t('working.dialog.deleteTag.description', { tag: dialog.tag })}
           confirmLabel={t('working.dialog.deleteTag.confirm', { tag: dialog.tag })}
@@ -1716,6 +1748,7 @@ function WorkingDialogHost({
     case 'removeRemote':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.remote.removeTitle', { remote: dialog.remote.name })}
           description={t('working.dialog.remote.removeDescription', {
             remote: dialog.remote.name,
@@ -1731,6 +1764,7 @@ function WorkingDialogHost({
     case 'removeWorktree':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.removeWorktree.title', { worktree: dialog.name })}
           description={t('working.dialog.removeWorktree.description', { path: dialog.path })}
           confirmLabel={t('working.dialog.removeWorktree.confirm', { worktree: dialog.name })}
@@ -1789,6 +1823,7 @@ function WorkingDialogHost({
     case 'discardAll':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.staging.discardAll')}
           description={t('working.dialog.discardAll.description', { count: dialog.count })}
           confirmLabel={t('working.staging.discardAll')}
@@ -1802,6 +1837,7 @@ function WorkingDialogHost({
       const paths = dialog.targets.map((target) => target.path);
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.discard.title', { count: paths.length })}
           description={t('working.dialog.discard.description', {
             files: paths.join(', '),
@@ -1818,6 +1854,7 @@ function WorkingDialogHost({
     case 'discardLines':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.discardLines.title', {
             count: dialog.request.lines?.length ?? 0,
             path: dialog.request.path,
@@ -1839,6 +1876,7 @@ function WorkingDialogHost({
     case 'dropStash':
       return (
         <ConfirmDialog
+          confirmVariant="danger"
           title={t('working.dialog.dropStash.title', { stash: stashName(dialog.stash) })}
           description={t('working.dialog.dropStash.description', { index: dialog.stash.index })}
           confirmLabel={t('working.dialog.dropStash.confirm', { stash: stashName(dialog.stash) })}

@@ -319,6 +319,7 @@ export function CommitComposer({
 
       <div className={styles.profile}>
         <Dropdown
+          className={styles.profileSelector}
           label={
             gitIdentity
               ? `${gitIdentity.name} <${gitIdentity.email}>`

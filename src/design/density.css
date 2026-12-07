@@ -26,8 +26,8 @@
   --space-6: 24px;
   --space-7: 32px;
 
-  --control-height-sm: calc(var(--font-size-ui) * 1.75);
-  --control-height-md: calc(var(--font-size-ui) * 2.15);
+  --control-height-sm: calc(var(--font-size-ui) * 1.75 + 2px);
+  --control-height-md: calc(var(--font-size-ui) * 2.15 + 3px);
   --control-height-lg: calc(var(--font-size-ui) * 2.6);
 
   --row-height: calc(var(--font-size-ui) * 2.05);
@@ -63,8 +63,8 @@
   --space-6: 16px;
   --space-7: 24px;
 
-  --control-height-sm: calc(var(--font-size-ui) * 1.55);
-  --control-height-md: calc(var(--font-size-ui) * 1.85);
+  --control-height-sm: calc(var(--font-size-ui) * 1.55 + 2px);
+  --control-height-md: calc(var(--font-size-ui) * 1.85 + 2px);
   --control-height-lg: calc(var(--font-size-ui) * 2.25);
 
   --row-height: calc(var(--font-size-ui) * 1.7);

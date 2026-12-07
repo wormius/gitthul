@@ -36,6 +36,10 @@
   font-size: var(--text-sm);
 }
 
+.afterMainline {
+  margin-top: var(--space-3);
+}
+
 .parents {
   display: flex;
   flex-direction: column;

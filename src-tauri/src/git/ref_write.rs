@@ -61,6 +61,19 @@ pub struct CheckoutOptions {
     remote_mode: Option<RemoteCheckoutMode>,
     expected_local_tip: Option<String>,
     expected_remote_tip: Option<String>,
+    #[serde(skip)]
+    integration_source: Option<(String, String)>,
+}
+
+impl CheckoutOptions {
+    pub(super) fn integration_target(source: &str, source_oid: &str, target_oid: &str) -> Self {
+        Self {
+            auto_stash: Some(true),
+            expected_local_tip: Some(target_oid.to_owned()),
+            integration_source: Some((source.to_owned(), source_oid.to_owned())),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -104,6 +117,7 @@ pub enum WriteRefError {
     TagIdentityMissing,
     DirtyTree(usize),
     CheckoutBlocked,
+    AutoStashBlocked { stash: Option<String> },
     RestoreFailed { output: String, count: usize },
     Stale,
     CurrentBranch,
@@ -302,6 +316,14 @@ fn checkout_inner(
             )
         })?
         .to_string();
+    if matches!(target, RefTarget::Branch { .. })
+        && options
+            .expected_local_tip
+            .as_deref()
+            .is_some_and(|expected| expected != oid)
+    {
+        return Err(WriteRefError::Stale);
+    }
 
     let remote_local = if let RefTarget::RemoteBranch { name, remote } = target {
         if options
@@ -365,20 +387,56 @@ fn checkout_inner(
         return Err(WriteRefError::DirtyTree(dirty));
     }
 
-    let stash_before = command_text(repository, &["rev-parse", "--verify", "refs/stash"]);
     let stashed = if dirty > 0 {
+        let stash_before = optional_ref_text(repository, "refs/stash")?;
         let output = command(repository, &["stash", "push", "--quiet"])?;
         if !output.status.success() {
             return Err(WriteRefError::Diagnostic(output.diagnostic));
         }
-        command_text(repository, &["rev-parse", "--verify", "refs/stash"])
-            .filter(|after| Some(after) != stash_before.as_ref())
+        let stashed = optional_ref_text(repository, "refs/stash")?
+            .filter(|after| Some(after) != stash_before.as_ref());
+        // Git may succeed at stashing while attributes or filters make a
+        // tracked file appear modified immediately after the internal reset.
+        // Don't switch or try another stash merge on that worktree.
+        let still_dirty = status::has_tracked_checkout_changes(repository).map_err(|error| {
+            WriteRefError::Diagnostic(Diagnostic::new(
+                "checkout.verifyAutoStash",
+                format!("{error:?}"),
+            ))
+        })?;
+        if still_dirty {
+            return Err(WriteRefError::AutoStashBlocked { stash: stashed });
+        }
+        stashed
     } else {
         None
     };
 
+    if let Some((source, expected_source)) = &options.integration_source {
+        // Stashing can run user hooks. Check both previewed refs again
+        // before switching, restoring the stash on the original branch
+        // if a ref was removed or moved in the meantime.
+        let expected_target = options.expected_local_tip.as_deref().unwrap_or(&oid);
+        let result = verify_switch_ref(repository, source, expected_source)
+            .and_then(|()| verify_switch_ref(repository, &revision, expected_target));
+        if let Err(error) = result {
+            if let Some(stashed) = &stashed {
+                stash::apply_autostash(repository, stashed).map_err(|restore| {
+                    restore_failed(
+                        repository,
+                        restore,
+                        Some("A previewed ref changed before checkout"),
+                    )
+                })?;
+            }
+            return Err(error);
+        }
+    }
+
     let output = match target {
-        RefTarget::Branch { name } => command(repository, &["switch", "--quiet", name])?,
+        RefTarget::Branch { name } => {
+            command(repository, &["switch", "--quiet", "--no-guess", "--", name])?
+        }
         RefTarget::RemoteBranch { name, remote: _ } => {
             let (local, local_tip) = remote_local
                 .as_ref()
@@ -432,6 +490,18 @@ fn checkout_inner(
         return Err(WriteRefError::CheckoutBlocked.with_diagnostic(output.diagnostic));
     }
     Err(WriteRefError::Diagnostic(output.diagnostic))
+}
+
+fn verify_switch_ref(
+    repository: &Path,
+    reference: &str,
+    expected: &str,
+) -> Result<(), WriteRefError> {
+    let output = command(repository, &["show-ref", "--verify", "--hash", reference])?;
+    if output.status.success() && output.stdout.trim_ascii() == expected.as_bytes() {
+        return Ok(());
+    }
+    Err(WriteRefError::Stale.with_diagnostic(output.diagnostic))
 }
 
 /// Para un cambio de HEAD limpio eso es innecesario: el undo de checkout ya

@@ -9,11 +9,20 @@ import { App } from '@app/App';
 import { PortsContext } from '@app/PortsContext';
 import { restoreShellSession, useShellStore } from '@app/shellStore';
 import { NO_LATENCY } from '@core/adapters/mock/latency';
+import * as fixtureWorld from '@core/adapters/mock/fixture/world';
 import { createMockGitPort } from '@core/adapters/mock/mockGitPort';
 import { createMockSystemPort } from '@core/adapters/mock/mockSystemPort';
 import { createMockLibraryPort } from '@core/adapters/mock/mockLibraryPort';
+import { createMockSessionPort } from '@core/adapters/mock/mockSessionPort';
+import { createMockSettingsPort } from '@core/adapters/mock/mockSettingsPort';
 import { selectPorts, type AppPorts } from '@core/adapters/selectPorts';
-import { isMerge, shortSha, type Commit, type CommitPageRequest } from '@core/domain/commit';
+import {
+  isMerge,
+  shortSha,
+  type Commit,
+  type CommitPageRequest,
+  type FileHistoryEntry,
+} from '@core/domain/commit';
 import type { FileDiff } from '@core/domain/diff';
 import { normalizeSession } from '@core/domain/session';
 import { GitOperationError, OperationCancelledError } from '@core/domain/errors';
@@ -36,6 +45,10 @@ function makePorts(latency = NO_LATENCY): AppPorts {
     git: createMockGitPort({ latency }),
     system: createMockSystemPort(),
     library: createMockLibraryPort(),
+    // Each fixture owns persistence, including remounts within the same test.
+    // selectPorts uses browser storage that otherwise leaks between cases.
+    session: createMockSessionPort(),
+    settings: createMockSettingsPort(),
   };
 }
 
@@ -59,6 +72,20 @@ function renderApp(ports: AppPorts) {
       </ThemeProvider>
     </PortsContext>,
   );
+}
+
+function fileHistoryLayout(history: HTMLElement) {
+  const list = within(history).getByRole('list', { name: 'Commits' });
+  return [...list.querySelectorAll('canvas')].map((canvas) => {
+    const row = canvas.closest<HTMLElement>('[id][role="listitem"],[id][role="presentation"]');
+    return {
+      id: row?.id,
+      height: row?.style.height,
+      offset: row?.style.transform,
+      width: canvas.style.width,
+      canvasHeight: canvas.style.height,
+    };
+  });
 }
 
 /** Doble clic real: selecciona con el primero y abre con el segundo. */
@@ -1035,6 +1062,59 @@ describe('WorkingView', () => {
     });
   });
 
+  it('conserva las carpetas de ramas y la referencia completa al seleccionar una hoja', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const refs = await ports.git.readRefs('gitthul');
+    const local = (name: string) => ({
+      id: `refs/heads/${name}`,
+      name,
+      kind: 'local' as const,
+      tip: refs.head.sha,
+      ahead: 0,
+      behind: 0,
+      isHead: false,
+    });
+    vi.spyOn(ports.git, 'readRefs').mockResolvedValue({
+      ...refs,
+      branches: [
+        ...refs.branches.filter((branch) => branch.kind === 'remote' || branch.isHead),
+        local('fix/rama1'),
+        local('fix/rama2'),
+      ],
+    });
+    const checkout = vi.spyOn(ports.git, 'checkout');
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+
+    const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
+    const locals = within(panel).getByRole('tree', { name: 'Ramas locales' });
+    const folder = within(locals).getByRole('treeitem', { name: 'fix' });
+    expect(folder).toHaveAttribute('aria-expanded', 'true');
+    expect(within(locals).getByRole('treeitem', { name: 'rama1' })).toHaveAttribute(
+      'aria-level',
+      '2',
+    );
+    expect(within(locals).getByRole('treeitem', { name: 'rama2' })).toHaveAttribute(
+      'aria-level',
+      '2',
+    );
+
+    await user.click(within(folder).getByText('fix'));
+    expect(folder).toHaveAttribute('aria-expanded', 'false');
+    expect(within(locals).queryByRole('treeitem', { name: 'rama1' })).toBeNull();
+    expect(within(locals).queryByRole('treeitem', { name: 'rama2' })).toBeNull();
+    expect(checkout).not.toHaveBeenCalled();
+
+    await user.click(within(folder).getByText('fix'));
+    await user.click(within(locals).getByRole('treeitem', { name: 'rama2' }));
+    expect(useWorkingStore.getState().selectedRef).toMatchObject({
+      kind: 'localBranch',
+      name: 'fix/rama2',
+    });
+    expect(checkout).not.toHaveBeenCalled();
+  });
+
   it('las flechas conservan el foco en los archivos mientras cambian el diff', async () => {
     const user = userEvent.setup();
     const ports = makePorts();
@@ -1704,6 +1784,102 @@ describe('WorkingView', () => {
     expect(await screen.findByRole('dialog', { name: 'Comparar' })).toBeInTheDocument();
   });
 
+  it('fusiona dos ramas inactivas del grafo cambiando al destino después de confirmar', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const repoId = 'gitthul';
+    const refs = await ports.git.readRefs(repoId);
+    const source = refs.branches.find((branch) => branch.id === 'refs/heads/main')!;
+    const target = refs.branches.find((branch) => branch.id === 'refs/heads/dev')!;
+    const startingPoint = (await ports.git.readCommits(repoId, { limit: 15 })).commits.find(
+      ({ sha }) => sha !== source.tip && sha !== target.tip,
+    );
+    if (!startingPoint) throw new Error('Falta un tercer punto de partida en el fixture');
+    await ports.git.createStash(repoId, 'WIP del fixture', { includeUntracked: true });
+    await ports.git.createBranch(repoId, 'punto-de-partida', {
+      kind: 'commit',
+      sha: startingPoint.sha,
+    });
+    await ports.git.checkout(
+      repoId,
+      { kind: 'branch', name: 'punto-de-partida' },
+      { autoStash: true },
+    );
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    const merge = vi.spyOn(ports.git, 'merge');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    const grid = await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    const drag = () => {
+      const from = within(grid).getByTitle(/^Rama (?:local )?main(?:,|$)/);
+      const to = within(grid).getByTitle(/^Rama (?:local )?dev(?:,|$)/);
+      fireEvent.dragStart(from);
+      fireEvent.dragOver(to);
+      fireEvent.drop(to);
+    };
+    drag();
+    const preview = await screen.findByRole('dialog', { name: 'Merge de main en dev' });
+    await user.click(within(preview).getByRole('button', { name: 'Cancelar' }));
+    expect(merge).not.toHaveBeenCalled();
+    expect((await ports.git.readRefs(repoId)).head.branch).toBe('punto-de-partida');
+
+    drag();
+    const confirm = await screen.findByRole('button', { name: 'Cambiar a dev y hacer merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    expect(await within(grid).findByTitle('Rama activa dev')).toBeVisible();
+    expect(merge).toHaveBeenCalledExactlyOnceWith(repoId, source.id, {
+      checkoutTarget: true,
+      precondition: {
+        sourceRef: source.id,
+        targetRef: target.id,
+        sourceOid: source.tip,
+        targetOid: target.tip,
+      },
+    });
+    const finalRefs = await ports.git.readRefs(repoId);
+    const merged = (await ports.git.readCommit(repoId, finalRefs.head.sha)).commit;
+    expect(merged.parents).toEqual([target.tip, source.tip]);
+    expect(finalRefs.branches.find((branch) => branch.id === source.id)?.tip).toBe(source.tip);
+  });
+
+  it('abre Resolver en la rama destino si el merge posterior al checkout tiene conflictos', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const repoId = 'gitthul';
+    await ports.git.createStash(repoId, 'WIP del fixture', { includeUntracked: true });
+    await ports.git.checkout(repoId, { kind: 'branch', name: 'dev' });
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    const grid = await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => {
+      useWorkingStore.getState().openActionPreview({
+        kind: 'merge',
+        source: {
+          kind: 'branch',
+          name: 'fix/push-rechazado',
+          ref: 'refs/heads/fix/push-rechazado',
+        },
+        target: { kind: 'branch', name: 'main', ref: 'refs/heads/main' },
+        headBranch: 'dev',
+      });
+    });
+    const confirm = await screen.findByRole('button', { name: 'Cambiar a main y hacer merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    expect(await screen.findByRole('region', { name: 'En conflicto' })).toBeVisible();
+    expect(within(grid).getByTitle('Rama activa main')).toBeVisible();
+    expect((await ports.git.readRepository(repoId)).operation).toMatchObject({
+      kind: 'merge',
+      target: 'main',
+    });
+  });
+
   it('clic derecho sobre una rama local abre su menú, con lo de otras fases deshabilitado', async () => {
     const user = userEvent.setup();
 
@@ -1853,8 +2029,138 @@ describe('WorkingView', () => {
     expect(repoId).toBe('gitthul');
     expect(shas).toHaveLength(1);
     expect(shas?.[0]?.slice(0, 7)).toBe(short);
-    expect(options?.precondition).toEqual({ targetRef: 'main', targetOid: expectedHead });
+    expect(options).toEqual({ precondition: { targetRef: 'main', targetOid: expectedHead } });
   });
+
+  it('un cherry-pick sin commit muestra el nuevo staging sin esperar al watcher', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const id = 'dotfiles';
+    const target = 'prueba';
+    const candidates = (await ports.git.readCommits(id, { start: 'main', limit: 5 })).commits;
+    const source = candidates.find(({ parents }) => parents.length === 1);
+    const parent = source?.parents[0];
+    if (!source || !parent) throw new Error('El fixture debe contener un commit simple');
+    await ports.git.createBranch(id, target, { kind: 'commit', sha: parent });
+    await ports.git.checkout(id, { kind: 'branch', name: target });
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    const cherryPick = vi.spyOn(ports.git, 'cherryPick');
+
+    renderApp(ports);
+    await openRepo(user, '/home/example/dotfiles');
+    const grid = await screen.findByRole('grid', { name: 'Commits de dotfiles' });
+    const shaLabel = shortSha(source.sha);
+    const row = (await within(grid).findByText(shaLabel)).closest('[role="row"]');
+    if (!row) throw new Error('La tabla no montó el commit solicitado');
+    fireEvent.contextMenu(row);
+    await user.click(
+      await screen.findByRole('menuitem', {
+        name: `Hacer cherry-pick de ${shaLabel} sobre ${target}`,
+      }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.click(
+      await within(dialog).findByRole('checkbox', { name: 'Aplicar sin hacer commit' }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Aplicar al staging' }));
+
+    expect(await screen.findByText('Cherry-pick sin commit completado')).toBeVisible();
+    expect(cherryPick).toHaveBeenCalledExactlyOnceWith(id, [source.sha], {
+      precondition: { targetRef: target, targetOid: parent },
+      noCommit: true,
+    });
+    expect((await ports.git.readRefs(id)).head.sha).toBe(parent);
+    expect((await ports.git.readStatus(id)).staged.length).toBeGreaterThan(0);
+    expect(screen.getByRole('region', { name: 'Staging' })).toBeVisible();
+    expect(screen.getByRole('button', { name: `Hacer commit en ${target}` })).toBeVisible();
+  });
+
+  it.each([false, true])(
+    'cierra la resolución del cherry-pick desde Resolver (quedan commits: %s)',
+    async (hasPendingCommits) => {
+      const user = userEvent.setup();
+      const world = fixtureWorld.buildWorld();
+      const repo = world.repos.get('gitthul')!;
+      const template = repo.history.commits[0]!;
+      const commits = [
+        { ...template, sha: 'base', parents: [] },
+        { ...template, sha: 'ours', parents: ['base'] },
+        { ...template, sha: 'picked', parents: ['base'] },
+        { ...template, sha: 'next', parents: ['picked'] },
+      ];
+      const file = { path: 'conflicto.png', binary: true, insertions: 0, deletions: 0 };
+      const mockWorld = vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+        ...world,
+        repos: new Map(world.repos).set('gitthul', {
+          ...repo,
+          refs: { ...repo.refs, head: { ...repo.refs.head, sha: 'ours' } },
+          history: {
+            ...repo.history,
+            commits: [...commits].reverse(),
+            byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+            filesBySha: new Map([
+              ['base', [{ ...file, change: 'added' }]],
+              ['ours', [{ ...file, change: 'modified' }]],
+              ['picked', [{ ...file, change: 'modified' }]],
+              [
+                'next',
+                [
+                  {
+                    path: 'pendiente.txt',
+                    change: 'added',
+                    binary: false,
+                    insertions: 2,
+                    deletions: 0,
+                  },
+                ],
+              ],
+            ]),
+          },
+          status: { staged: [], unstaged: [], conflicted: [], clean: true },
+          staging: new Map(),
+        }),
+      });
+      const ports = makePorts();
+      try {
+        const selected = hasPendingCommits ? ['picked', 'next'] : ['picked'];
+        await expect(
+          ports.git.cherryPick('gitthul', selected, { noCommit: true }),
+        ).rejects.toMatchObject({
+          code: 'cherryPick.conflict',
+        });
+      } finally {
+        mockWorld.mockRestore();
+      }
+      const continueOperation = vi.spyOn(ports.git, 'continueOperation');
+
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      await screen.findByText('Se detectó 1 archivo en conflicto');
+      const actionLabel = hasPendingCommits
+        ? 'Aplicar commits pendientes'
+        : 'Finalizar y dejar en staging';
+      expect(screen.getByRole('button', { name: actionLabel })).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+      await screen.findByText('Todos los conflictos están resueltos');
+      expect(screen.queryByText(/Cherry-pick sin commit de .* en curso/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Continuar sin hacer commit' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Abortar cherry-pick sin commit' })).toBeVisible();
+      expect(
+        screen.queryAllByRole('button', { name: 'Conservar el staging y omitir lo pendiente' }),
+      ).toHaveLength(hasPendingCommits ? 1 : 0);
+
+      await user.click(screen.getByRole('button', { name: actionLabel }));
+      expect(await screen.findByRole('region', { name: 'Staging' })).toBeVisible();
+      expect(continueOperation).toHaveBeenCalledExactlyOnceWith('gitthul');
+      expect((await ports.git.readRefs('gitthul')).head.sha).toBe('ours');
+      expect(
+        (await ports.git.readStatus('gitthul')).staged.some(({ path }) => path === 'pendiente.txt'),
+      ).toBe(hasPendingCommits);
+    },
+  );
 
   it('confirmar revert conserva el SHA y la punta de main que mostró el diálogo', async () => {
     const user = userEvent.setup();
@@ -1874,6 +2180,7 @@ describe('WorkingView', () => {
     fireEvent.contextMenu(commitRow);
     await user.click(await screen.findByRole('menuitem', { name: `Revertir ${short} en main` }));
     const dialog = await screen.findByRole('dialog', { name: 'Revertir 1 commits en main' });
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     const confirm = within(dialog).getByRole('button', { name: 'Revertir 1 commits en main' });
     await waitFor(() => expect(confirm).toBeEnabled());
     await user.click(confirm);
@@ -1886,7 +2193,7 @@ describe('WorkingView', () => {
     expect(options?.precondition).toEqual({ targetRef: 'main', targetOid: expectedHead });
   });
 
-  it('un merge exige elegir padre y entrega esa línea principal al cherry-pick', async () => {
+  it('un merge conserva la línea principal al pedir cherry-pick sin commit', async () => {
     const user = userEvent.setup();
     const ports = makePorts();
     const merge = (await ports.git.readCommits('gitthul', { limit: 20 })).commits.find(isMerge);
@@ -1907,16 +2214,17 @@ describe('WorkingView', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Hacer cherry-pick de 1 commits sobre main',
     });
-    const confirm = within(dialog).getByRole('button', {
-      name: 'Hacer cherry-pick de 1 commits sobre main',
-    });
+    await user.click(
+      await within(dialog).findByRole('checkbox', { name: 'Aplicar sin hacer commit' }),
+    );
+    const confirm = within(dialog).getByRole('button', { name: 'Aplicar al staging' });
     expect(confirm).toBeDisabled();
 
     await user.click(await within(dialog).findByRole('radio', { name: /^Padre 2 ·/ }));
     await user.click(confirm);
 
     await waitFor(() => expect(cherryPick).toHaveBeenCalledOnce());
-    expect(cherryPick.mock.calls[0]?.[2]?.mainline).toBe(2);
+    expect(cherryPick.mock.calls[0]?.[2]).toMatchObject({ mainline: 2, noCommit: true });
   });
 
   it('confirmar reset conserva la rama y el estado que mostró el diálogo', async () => {
@@ -2063,46 +2371,51 @@ describe('WorkingView', () => {
     expect(within(history).getByText(message)).toBeVisible();
   });
 
-  it('el aviso de checkout bloqueado explica la colisión sin afirmar que se creó una rama', async () => {
-    const user = userEvent.setup();
-    const git = createMockGitPort({ latency: NO_LATENCY });
-    const ports = { ...makePorts(), git };
-    const before = {
-      refs: await git.readRefs('gitthul'),
-      status: await git.readStatus('gitthul'),
-      undo: await git.readUndoStack('gitthul'),
-    };
-    git.failNext(
-      'checkout',
-      new GitOperationError(
-        'branch.checkoutBlocked',
-        { branch: 'dev' },
-        {
-          output:
-            'error: The following untracked working tree files would be overwritten by checkout:',
-        },
-      ),
-    );
-    const checkout = vi.spyOn(git, 'checkout');
-    renderApp(ports);
-    await openRepo(user, GITTHUL_PATH);
-    const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
-    const locals = within(panel).getByRole('group', { name: 'Ramas locales' });
-    fireEvent.contextMenu(within(locals).getByText('dev'));
-    await user.click(await screen.findByRole('menuitem', { name: 'Cambiar a dev' }));
+  it.each([
+    {
+      code: 'branch.checkoutBlocked',
+      output: 'error: The following untracked working tree files would be overwritten by checkout:',
+      message: 'Cambiar a dev sobrescribiría archivos locales. Crea un stash o haz commit primero',
+    },
+    {
+      code: 'checkout.autoStashBlocked',
+      output: 'The working tree still has tracked changes after auto-stash',
+      message: 'Cambio a dev detenido por cambios pendientes tras el auto-stash',
+    },
+  ] as const)(
+    '$code explica el bloqueo del cambio de rama y mantiene disponible el grafo',
+    async ({ code, output, message }) => {
+      const user = userEvent.setup();
+      const git = createMockGitPort({ latency: NO_LATENCY });
+      const ports = { ...makePorts(), git };
+      const before = {
+        refs: await git.readRefs('gitthul'),
+        status: await git.readStatus('gitthul'),
+        undo: await git.readUndoStack('gitthul'),
+      };
+      git.failNext('checkout', new GitOperationError(code, { branch: 'dev' }, { output }));
+      const checkout = vi.spyOn(git, 'checkout');
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      const panel = await screen.findByRole('region', { name: 'Referencias de gitthul' });
+      const locals = within(panel).getByRole('group', { name: 'Ramas locales' });
+      await user.dblClick(within(locals).getByText('dev'));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Cambiar a dev sobrescribiría archivos locales. Crea un stash o haz commit primero',
-    );
-    expect(checkout).toHaveBeenCalledWith(
-      'gitthul',
-      { kind: 'branch', name: 'dev' },
-      { autoStash: true },
-    );
-    expect(await git.readRefs('gitthul')).toEqual(before.refs);
-    expect(await git.readStatus('gitthul')).toEqual(before.status);
-    expect(await git.readUndoStack('gitthul')).toEqual(before.undo);
-  });
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(checkout).toHaveBeenCalledWith(
+        'gitthul',
+        { kind: 'branch', name: 'dev' },
+        { autoStash: true },
+      );
+      expect(await git.readRefs('gitthul')).toEqual(before.refs);
+      expect(await git.readStatus('gitthul')).toEqual(before.status);
+      expect(await git.readUndoStack('gitthul')).toEqual(before.undo);
+      expect(
+        screen.getByRole('grid', { name: 'Commits de gitthul' }).closest('[inert]'),
+      ).toBeNull();
+      expect(screen.queryByRole('region', { name: 'En conflicto' })).not.toBeInTheDocument();
+    },
+  );
 
   it('renombra una rama y recorre el cambio por Deshacer y Rehacer', async () => {
     const user = userEvent.setup();
@@ -2414,7 +2727,7 @@ describe('WorkingView', () => {
     expect(screen.queryByRole('region', { name: 'Diff de docs/inventario.md' })).toBeNull();
     expect(within(history).getByText('Historial del archivo')).toBeVisible();
     expect(await within(history).findByText('docs/inventario.md')).toBeVisible();
-    expect(within(history).getByText('Resumen de cambios')).toBeVisible();
+    expect(within(history).getByText('Cambios del commit')).toBeVisible();
 
     // El fixture reparte `docs/inventario.md` por la historia, así que la lista
     // trae commits de verdad y no un vacío.
@@ -2446,6 +2759,126 @@ describe('WorkingView', () => {
     expect(
       screen.queryByRole('region', { name: 'Historial de docs/inventario.md' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('indica de dónde llegó un archivo en un merge y compara contra su primer padre', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const path = 'docs/inventario.md';
+    const entries = await ports.git.readFileHistory('gitthul', path);
+    const entry = entries.find(
+      ({ commit, kind }) => kind === 'change' && commit.parents.length > 1,
+    );
+    if (!entry) throw new Error('El fixture necesita un merge con cambios');
+    const base = entry.commit.parents[0]!;
+    const mergedFrom = entry.commit.parents[1]!;
+    const historyRead = vi
+      .spyOn(ports.git, 'readFileHistory')
+      .mockResolvedValue([
+        { ...entry, mergedFrom, parentConnections: entry.commit.parents.map(() => []) },
+      ]);
+    const readDiff = vi.spyOn(ports.git, 'readDiff');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => useWorkingStore.getState().openFileHistory(path));
+    const history = await screen.findByRole('region', { name: `Historial de ${path}` });
+    const version = within(await within(history).findByRole('listitem')).getByRole('button');
+    const layout = fileHistoryLayout(history);
+    expect(layout).toHaveLength(1);
+    const sourceLabel = `Incorporado por merge desde ${shortSha(mergedFrom)}`;
+    const origin = within(version).getByTitle(`Incorporado por merge desde ${mergedFrom}`);
+    expect(origin).toBeVisible();
+    expect(origin).toHaveTextContent(sourceLabel);
+
+    await user.click(version);
+    expect(await screen.findByRole('region', { name: `Diff de ${path}` })).toBeVisible();
+    expect(origin).toBeVisible();
+    expect(history.querySelector('[data-history-base-summary]')).toHaveTextContent(shortSha(base));
+    expect(history.querySelector('[data-base]')).toBeNull();
+    expect(fileHistoryLayout(history)).toEqual(layout);
+    expect(version).toHaveAttribute('aria-current', 'true');
+    expect(within(history).getAllByRole('listitem')).toHaveLength(1);
+    expect(readDiff).toHaveBeenCalledWith(
+      'gitthul',
+      expect.objectContaining({ path, source: { kind: 'commit', sha: entry.commit.sha } }),
+      expect.anything(),
+    );
+    expect(historyRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('dibuja las uniones sin cambios y abre solo los commits que modifican el archivo', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const path = 'docs/inventario.md';
+    const entries = await ports.git.readFileHistory('gitthul', path);
+    const changed = entries.find(({ commit, kind }) => kind === 'change' && commit.parents[0]);
+    if (!changed) throw new Error('El fixture necesita una revisión con padre');
+    const base = (await ports.git.readCommit('gitthul', changed.commit.parents[0]!)).commit;
+    const merge: FileHistoryEntry = {
+      kind: 'merge',
+      commit: {
+        ...changed.commit,
+        sha: 'f'.repeat(40),
+        summary: 'Unir ramas sin modificar el archivo',
+        parents: [changed.commit.sha, base.sha],
+      },
+      path,
+      parentConnections: [[changed.commit.sha], [base.sha]],
+    };
+    const fork: FileHistoryEntry = {
+      kind: 'fork',
+      commit: base,
+      path,
+      parentConnections: base.parents.map(() => []),
+    };
+    vi.spyOn(ports.git, 'readFileHistory').mockResolvedValue([
+      merge,
+      {
+        ...changed,
+        parentConnections: [[base.sha], ...changed.commit.parents.slice(1).map(() => [])],
+      },
+      fork,
+    ]);
+    const readDiff = vi.spyOn(ports.git, 'readDiff');
+
+    renderApp(ports);
+    await openRepo(user, GITTHUL_PATH);
+    await screen.findByRole('grid', { name: 'Commits de gitthul' });
+    act(() => useWorkingStore.getState().openFileHistory(path, undefined, true));
+    const history = await screen.findByRole('region', { name: `Historial de ${path}` });
+    const version = within(await within(history).findByRole('listitem')).getByRole('button');
+    await waitFor(() =>
+      expect(readDiff).toHaveBeenCalledWith(
+        'gitthul',
+        expect.objectContaining({ path, source: { kind: 'commit', sha: changed.commit.sha } }),
+        expect.anything(),
+      ),
+    );
+    expect(version).toHaveAttribute('aria-current', 'true');
+    expect(
+      within(history).getByText('Commits').parentElement?.querySelector('dd'),
+    ).toHaveTextContent(/^1$/);
+    const mergeConnector = history.querySelector('[data-history-connector="merge"]');
+    const forkConnector = history.querySelector('[data-history-connector="fork"]');
+    expect(mergeConnector).toHaveTextContent('Merge');
+    expect(forkConnector).toHaveTextContent('Bifurcación');
+    expect(mergeConnector?.querySelector('button')).toBeNull();
+    expect(forkConnector?.querySelector('button')).toBeNull();
+    expect(forkConnector).toHaveAttribute('data-base');
+    expect(history.querySelector('[data-history-base-summary]')).toHaveTextContent(
+      shortSha(base.sha),
+    );
+    expect(useWorkingStore.getState().diff?.source).toEqual({
+      kind: 'commit',
+      sha: changed.commit.sha,
+    });
+
+    const layout = fileHistoryLayout(history);
+    await user.click(screen.getByRole('button', { name: `Cerrar el diff de ${path}` }));
+    expect(history.querySelector('[data-base]')).toBeNull();
+    expect(fileHistoryLayout(history)).toEqual(layout);
   });
 
   it.each([false, true])(
@@ -3315,6 +3748,9 @@ describe('WorkingView', () => {
         await waitFor(() =>
           expect(screen.getByRole('button', { name: 'Terminar restauración' })).toBeEnabled(),
         );
+        expect(
+          screen.queryByRole('button', { name: 'Marcar todo como resuelto' }),
+        ).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Terminar restauración' }));
         await waitFor(() => expect(finish).toHaveBeenCalledOnce());
       }
@@ -3927,6 +4363,40 @@ describe('WorkingView', () => {
     ).toBeInTheDocument();
   });
 
+  it.each(['', ': gitthul'])(
+    'plegar referencias desde su control%s conserva el diff, la selección y el borrador',
+    async (suffix) => {
+      const user = userEvent.setup();
+      const ports = makePorts();
+      const readDiff = vi.spyOn(ports.git, 'readDiff');
+      renderApp(ports);
+      await openRepo(user, GITTHUL_PATH);
+      const changes = await screen.findByRole('region', { name: 'Cambios' });
+      const summary = screen.getByRole('textbox', { name: 'Resumen del commit' });
+      await user.type(summary, 'Borrador de referencias');
+      await user.click(within(changes).getByText('roles.css'));
+      const viewer = await screen.findByRole('region', { name: 'Diff de src/design/roles.css' });
+      await within(viewer).findAllByRole('textbox');
+      const before = useWorkingStore.getState();
+      const reads = readDiff.mock.calls.length;
+
+      for (const action of ['Plegar', 'Desplegar']) {
+        await user.click(
+          screen.getByRole('button', {
+            name: `${action} el panel de referencias${suffix}`,
+          }),
+        );
+        expect(viewer).toBeInTheDocument();
+        expect(useWorkingStore.getState().refsCollapsed).toBe(action === 'Plegar');
+        expect(useWorkingStore.getState().diff).toBe(before.diff);
+        expect(useWorkingStore.getState().fileSelection).toEqual(before.fileSelection);
+        expect(useWorkingStore.getState().selectedCommits).toBe(before.selectedCommits);
+        expect(summary).toHaveValue('Borrador de referencias');
+        expect(readDiff).toHaveBeenCalledTimes(reads);
+      }
+    },
+  );
+
   it('redimensionar paneles conserva el diff, su selección y el borrador del commit', async () => {
     const user = userEvent.setup();
     const ports = makePorts();
@@ -4210,6 +4680,87 @@ describe('WorkingView', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('lanza una autoresolución por operación y conserva los reintentos sin watcher', async () => {
+    const user = userEvent.setup();
+    const ports = makePorts();
+    const id = 'bitacora';
+    const firstReply = loadingGate();
+    const secondReply = loadingGate();
+    const initial = await ports.git.readStatus(id);
+    const readRepository = ports.git.readRepository.bind(ports.git);
+    const readStatus = ports.git.readStatus.bind(ports.git);
+    const subsequentSha = 'b'.repeat(40);
+    let nextCommit = false;
+
+    vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+    vi.spyOn(ports.git, 'readRepository').mockImplementation(async (repoId, query) => {
+      const repository = await readRepository(repoId, query);
+      return {
+        ...repository,
+        operation: {
+          kind: 'cherryPick',
+          noCommit: true,
+          source: nextCommit ? 'segundo' : 'primero',
+          target: 'main',
+          sha: nextCommit ? subsequentSha : 'a'.repeat(40),
+        },
+      };
+    });
+    vi.spyOn(ports.git, 'readStatus').mockImplementation(async (repoId, query) =>
+      nextCommit ? { ...initial } : readStatus(repoId, query),
+    );
+    vi.spyOn(ports.git, 'continueOperation').mockImplementation(() => {
+      nextCommit = true;
+      return Promise.reject(
+        new GitOperationError('cherryPick.conflict', {
+          sha: subsequentSha,
+          target: 'main',
+          count: initial.conflicted.length,
+        }),
+      );
+    });
+    const result = { resolved: [], status: { ...initial } };
+    const auto = vi
+      .spyOn(ports.git, 'autoResolve')
+      .mockImplementationOnce(async () => {
+        await firstReply.promise;
+        return result;
+      })
+      .mockResolvedValueOnce({ ...result, status: { ...initial } })
+      .mockImplementationOnce(async () => {
+        await secondReply.promise;
+        return { ...result, status: { ...initial } };
+      })
+      .mockResolvedValue(result);
+
+    renderApp(ports);
+    await openRepo(user, BITACORA_PATH);
+    await screen.findByText('Cherry-pick sin commit de primero sobre main en curso');
+    expect(auto).toHaveBeenCalledTimes(1);
+    await act(() => {
+      firstReply.resolve();
+      return firstReply.promise;
+    });
+    expect(auto).toHaveBeenCalledTimes(1);
+
+    act(() => useResolveStore.getState().requestAuto());
+    await waitFor(() => expect(auto).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+    const continueButton = await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Continuar sin hacer commit' });
+      expect(button).toBeEnabled();
+      return button;
+    });
+    await user.click(continueButton);
+    await screen.findByText('Cherry-pick sin commit de segundo sobre main en curso');
+    expect(auto).toHaveBeenCalledTimes(3);
+    await act(() => {
+      secondReply.resolve();
+      return secondReply.promise;
+    });
+    expect(auto).toHaveBeenCalledTimes(3);
+  });
+
   it('permite alternar los conflictos entre lista y árbol', async () => {
     const user = userEvent.setup();
 
@@ -4326,6 +4877,73 @@ describe('WorkingView', () => {
       ).toHaveLength(1);
     });
   });
+
+  it.each(['continuar', 'omitir', 'reintentar'] as const)(
+    'Resolver permite %s lo pendiente del cherry-pick sin commit',
+    async (choice) => {
+      const user = userEvent.setup();
+      const ports = makePorts();
+      const id = 'bitacora';
+      const originalHead = (await ports.git.readRefs(id)).head;
+      const readRepository = ports.git.readRepository.bind(ports.git);
+      const leaveStaged = ports.git.quitOperation.bind(ports.git);
+      vi.spyOn(ports.git, 'readRepository').mockImplementation(async (repoId, query) => {
+        const repository = await readRepository(repoId, query);
+        const operation = repository.operation;
+        return operation.kind === 'merge'
+          ? {
+              ...repository,
+              operation: {
+                ...operation,
+                kind: 'cherryPick',
+                noCommit: true,
+                pendingCommitCount: 1,
+              },
+            }
+          : repository;
+      });
+      const advance = vi.spyOn(ports.git, 'continueOperation').mockImplementation(leaveStaged);
+      const quit = vi.spyOn(ports.git, 'quitOperation');
+      const readStatus = vi.spyOn(ports.git, 'readStatus');
+      vi.spyOn(ports.git, 'watchRepository').mockResolvedValue(() => undefined);
+      renderApp(ports);
+
+      await openRepo(user, BITACORA_PATH);
+      await screen.findByRole('button', { name: 'Abortar cherry-pick sin commit' });
+      const skipLabel = 'Conservar el staging y omitir lo pendiente';
+      expect(screen.getByRole('button', { name: skipLabel })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Marcar todo como resuelto' }));
+
+      if (choice !== 'omitir') {
+        const applyPending = () =>
+          screen.getByRole('button', { name: 'Aplicar commits pendientes' });
+        await waitFor(() => expect(applyPending()).toBeEnabled());
+        if (choice === 'reintentar') {
+          advance.mockRejectedValueOnce(new GitOperationError('unknown', {}));
+          const readsBefore = readStatus.mock.calls.length;
+          await user.click(applyPending());
+          expect(await screen.findByText('La operación de Git falló')).toBeVisible();
+          expect(readStatus.mock.calls.length).toBeGreaterThan(readsBefore);
+          await waitFor(() => expect(useWorkingStore.getState().pendingWrites).toBe(0));
+          expect(
+            screen.getByRole('button', { name: 'Abortar cherry-pick sin commit' }),
+          ).toBeVisible();
+        }
+        await user.click(applyPending());
+        expect(await screen.findByText('Cherry-pick sin commit completado')).toBeVisible();
+        expect(advance.mock.calls).toEqual(choice === 'reintentar' ? [[id], [id]] : [[id]]);
+        expect(quit).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(screen.getByRole('button', { name: skipLabel })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: skipLabel }));
+        await waitFor(() => expect(quit).toHaveBeenCalledExactlyOnceWith(id));
+        expect(advance).not.toHaveBeenCalled();
+      }
+
+      expect(await screen.findByRole('region', { name: 'Staging' })).toBeVisible();
+      expect((await ports.git.readRefs(id)).head).toEqual(originalHead);
+    },
+  );
 
   it('mantiene el merge visible si falla dejar en preparados y permite reintentar', async () => {
     const user = userEvent.setup();
@@ -4702,9 +5320,18 @@ describe('WorkingView', () => {
     expect(
       within(resolver).getByRole('button', { name: /conflictos por resolver$/ }).textContent,
     ).toBe(pending);
-    await user.keyboard('solucionPropia');
     const resultEditor = within(resolver).getByRole('textbox', { name: 'Resultado' });
+    const resultView = EditorView.findFromDOM(resultEditor)!;
+    // JSDOM cannot measure a DOM selection: yielding here lets CodeMirror's
+    // observer map the caret back to document start. Check the cursor placed
+    // by the spacer and insert synchronously at that same editor position.
+    act(() => {
+      expect(resultEditor).toHaveFocus();
+      expect(resultView.state.doc.lineAt(resultView.state.selection.main.head).text).toBe('');
+      resultView.dispatch(resultView.state.replaceSelection('solucionPropia'));
+    });
     expect(resultEditor).toHaveTextContent('solucionPropia');
+    expect(useResolveStore.getState().manual.has('docs/plan.md')).toBe(false);
     expect(
       within(resolver).getByRole('button', { name: /conflictos por resolver$/ }).textContent,
     ).not.toBe(pending);

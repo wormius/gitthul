@@ -19,8 +19,8 @@
   min-height: var(--control-height-sm);
   gap: var(--space-1);
   padding: 0 var(--space-1) 0 var(--space-2);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-panel);
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--surface-header);
 }
 
 .name {
@@ -34,8 +34,23 @@
   background: transparent;
   color: var(--text-primary);
   font: inherit;
+  font-size: var(--text-sm);
   text-align: left;
   cursor: text;
+}
+
+.pane[data-active] .header {
+  box-shadow: inset 0 calc(-1 * var(--border-width)) var(--accent);
+}
+
+.name:hover {
+  color: var(--text-accent);
+}
+
+.name:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+  border-radius: var(--radius-sm);
 }
 
 .name > span:first-child {

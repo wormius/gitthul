@@ -1566,24 +1566,162 @@ describe('guardados', () => {
 });
 
 describe('historia de un archivo', () => {
-  it('trae solo los commits que lo tocaron, del más nuevo al más viejo', async () => {
+  function mockHistory(
+    nodes: readonly Pick<Commit, 'sha' | 'parents'>[],
+    filesBySha: ReadonlyMap<string, readonly FileChange[]>,
+  ) {
+    const world = fixtureWorld.buildWorld();
+    const repo = world.repos.get('gitthul');
+    const template = repo?.history.commits[0];
+    const head = nodes[0]?.sha;
+    if (!repo || !template || !head) throw new Error('El fixture requiere un commit de gitthul');
+    const commits = nodes.map((node) => ({ ...template, ...node }));
+    vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+      ...world,
+      repos: new Map(world.repos).set('gitthul', {
+        ...repo,
+        history: {
+          ...repo.history,
+          commits,
+          byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+          filesBySha,
+        },
+        refs: { ...repo.refs, head: { ...repo.refs.head, sha: head } },
+      }),
+    });
+  }
+
+  it('proyecta el historial desde HEAD sin reemplazar los padres reales', async () => {
     const path = 'src/app/tabs.ts';
-    const commits = await git.readFileHistory('gitthul', path);
-    const files = await Promise.all(
-      commits.map(async (commit) => (await git.readCommit('gitthul', commit.sha)).files),
-    );
+    const entries = await git.readFileHistory('gitthul', path);
+    const positions = new Map(entries.map(({ commit }, index) => [commit.sha, index]));
+    const refs = await git.readRefs('gitthul');
+    const { commits } = await git.readCommits('gitthul', { start: refs.head.sha });
+    const reachable = new Map(commits.map((commit) => [commit.sha, commit]));
 
-    expect(commits.length).toBeGreaterThan(0);
-    expect(files.every((entries) => entries.some((file) => file.path === path))).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'change')).toBe(true);
+    expect(entries.some(({ commit, kind }) => isMerge(commit) && kind === 'change')).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'merge')).toBe(true);
+    expect(entries.some(({ kind }) => kind === 'fork')).toBe(true);
 
-    const dates = commits.map((commit) => commit.committedAt);
-
-    expect([...dates].sort((left, right) => right - left)).toEqual(dates);
+    for (const [index, entry] of entries.entries()) {
+      expect(entry.commit).toEqual(reachable.get(entry.commit.sha));
+      expect(entry.parentConnections).toHaveLength(entry.commit.parents.length);
+      for (const sha of entry.parentConnections.flat()) {
+        expect(positions.get(sha)).toBeGreaterThan(index);
+      }
+      const { files } = await git.readCommit('gitthul', entry.commit.sha);
+      const changed = files.some(
+        (file) => file.path === entry.path && file.change !== 'unmodified',
+      );
+      expect(entry.kind === 'change', entry.commit.sha).toBe(changed);
+    }
+    expect(
+      entries.some(({ commit, parentConnections }) =>
+        commit.parents.some(
+          (parent, index) => !positions.has(parent) && parentConnections[index]?.length,
+        ),
+      ),
+    ).toBe(true);
   });
 
   it('un archivo que nadie tocó no tiene historia', async () => {
     expect(await git.readFileHistory('gitthul', 'lo/que/nunca/existió.txt')).toEqual([]);
   });
+
+  it('identifica el primer padre entrante con la misma versión importada del archivo', async () => {
+    const path = 'docs/guia.md';
+    const edit: FileChange = {
+      path,
+      change: 'modified',
+      binary: false,
+      insertions: 1,
+      deletions: 1,
+    };
+    mockHistory(
+      [
+        { sha: 'edit-merge', parents: ['imported', 'incoming'] },
+        { sha: 'imported', parents: ['ours', 'other', 'incoming', 'also-incoming'] },
+        { sha: 'also-incoming', parents: ['ours'] },
+        { sha: 'incoming', parents: ['ours'] },
+        { sha: 'other', parents: ['ours'] },
+        { sha: 'ours', parents: [] },
+      ],
+      new Map([
+        ['edit-merge', [{ ...edit }]],
+        ['imported', [edit]],
+        ['also-incoming', [edit]],
+        ['incoming', [edit]],
+        ['other', [{ ...edit }]],
+        ['ours', [{ ...edit, change: 'added', deletions: 0 }]],
+      ]),
+    );
+
+    const entries = await git.readFileHistory('gitthul', path);
+
+    expect(entries.find(({ commit }) => commit.sha === 'imported')).toMatchObject({
+      kind: 'change',
+      mergedFrom: 'incoming',
+    });
+    expect(entries.find(({ commit }) => commit.sha === 'edit-merge')).not.toHaveProperty(
+      'mergedFrom',
+    );
+  });
+
+  it.each([true, false])(
+    'omite un merge redundante y conserva la bifurcación (archivo previo: %s)',
+    async (existedBeforeFork) => {
+      const path = 'docs/guia.md';
+      const edit: FileChange = {
+        path,
+        change: 'modified',
+        binary: false,
+        insertions: 1,
+        deletions: 1,
+      };
+      const add = { ...edit, change: 'added' as const, deletions: 0 };
+      const branchChange = existedBeforeFork ? edit : add;
+      const filesBySha = new Map([
+        ['head', [edit]],
+        ['left', [branchChange]],
+        ['right', [branchChange]],
+      ]);
+      if (existedBeforeFork) filesBySha.set('fork', [add]);
+      mockHistory(
+        [
+          { sha: 'head', parents: ['redundant'] },
+          { sha: 'redundant', parents: ['merge-left', 'merge-right'] },
+          { sha: 'merge-right', parents: ['right', 'left'] },
+          { sha: 'merge-left', parents: ['left', 'right'] },
+          { sha: 'right', parents: ['fork'] },
+          { sha: 'left', parents: ['fork'] },
+          { sha: 'fork', parents: ['older'] },
+          { sha: 'older', parents: [] },
+        ],
+        filesBySha,
+      );
+
+      const entries = await git.readFileHistory('gitthul', path);
+
+      expect(entries.map(({ commit }) => commit.sha)).toEqual([
+        'head',
+        'merge-left',
+        'right',
+        'left',
+        'fork',
+      ]);
+      expect(entries[0]).toMatchObject({
+        kind: 'change',
+        parentConnections: [['merge-left']],
+      });
+      expect(entries[2]?.parentConnections).toEqual([['fork']]);
+      expect(entries[3]?.parentConnections).toEqual([['fork']]);
+      expect(entries[4]).toMatchObject({
+        kind: existedBeforeFork ? 'change' : 'fork',
+        parentConnections: [[]],
+      });
+    },
+  );
 });
 
 /*
@@ -1716,6 +1854,272 @@ describe('fusionar', () => {
   });
 });
 
+describe('fusionar con cambio de rama', () => {
+  it('resuelve las refs completas y deshace el checkout y el avance con un solo paso', async () => {
+    const original = await git.readRefs('dotfiles');
+    await git.createBranch('dotfiles', 'destino', { kind: 'commit', sha: original.head.sha });
+    const before = await git.readRefs('dotfiles');
+    const undoBefore = await git.readUndoStack('dotfiles');
+    const source = 'refs/heads/main';
+    const target = 'refs/heads/destino';
+    const preview = await git.previewIntegration('dotfiles', 'merge', source, target);
+    expect(preview).toMatchObject({ source: 'main', target: 'destino', fastForward: true });
+    expect(preview.precondition).toMatchObject({ sourceRef: source, targetRef: target });
+
+    await git.merge('dotfiles', source, {
+      checkoutTarget: true,
+      precondition: preview.precondition,
+    });
+    const after = await git.readRefs('dotfiles');
+    expect(after.head).toMatchObject({ branch: 'destino', sha: preview.precondition.sourceOid });
+    expect(after.worktrees.find((worktree) => worktree.isMain)).toMatchObject({
+      branch: 'destino',
+      head: after.head.sha,
+    });
+    const undoAfter = await git.readUndoStack('dotfiles');
+    expect(undoAfter.undo).toHaveLength(undoBefore.undo.length + 1);
+    expect(undoAfter.undo[0]).toMatchObject({
+      labelKey: 'undo.merge',
+      params: { source: 'main', target: 'destino' },
+    });
+    await git.undo('dotfiles');
+    expect(await git.readRefs('dotfiles')).toEqual(before);
+  });
+
+  it('valida el origen remoto exacto aunque exista una rama local con el mismo nombre', async () => {
+    const source = 'refs/remotes/origin/dev';
+    const original = await git.readRefs('gitthul');
+    const remote = original.branches.find((branch) => branch.id === source)!;
+    await git.createBranch('gitthul', remote.name, { kind: 'branch', name: 'main' });
+    await git.createBranch('gitthul', 'destino-remoto', { kind: 'commit', sha: remote.tip });
+    const preview = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/destino-remoto',
+    );
+    expect(preview.source).toBe('origin/dev');
+    expect(preview.precondition.sourceOid).toBe(remote.tip);
+    const before = await git.readStatus('gitthul');
+
+    await git.merge('gitthul', source, {
+      checkoutTarget: true,
+      precondition: preview.precondition,
+    });
+    const refs = await git.readRefs('gitthul');
+    const status = await git.readStatus('gitthul');
+    expect(refs.head).toMatchObject({ branch: 'destino-remoto', sha: remote.tip });
+    expect(refs.stashes).toEqual(original.stashes);
+    expect([...status.staged, ...status.unstaged]).toEqual(
+      expect.arrayContaining([...before.staged, ...before.unstaged]),
+    );
+    expect(status.unstaged.filter((file) => file.change === 'untracked')).toEqual(
+      before.unstaged.filter((file) => file.change === 'untracked'),
+    );
+    await git.undo('gitthul');
+    expect(await git.readStatus('gitthul')).toEqual(before);
+  });
+
+  it.each(['sourceOid', 'targetOid'] as const)(
+    'rechaza %s obsoleto sin tocar HEAD, WIP ni deshacer',
+    async (field) => {
+      const source = 'refs/remotes/origin/dev';
+      const { precondition } = await git.previewIntegration(
+        'gitthul',
+        'merge',
+        source,
+        'refs/heads/dev',
+      );
+      const before = await git.readRefs('gitthul');
+      const status = await git.readStatus('gitthul');
+      const undo = await git.readUndoStack('gitthul');
+
+      await expect(
+        git.merge('gitthul', source, {
+          checkoutTarget: true,
+          precondition: { ...precondition, [field]: 'f'.repeat(40) },
+        }),
+      ).rejects.toMatchObject({
+        code: 'ref.stale',
+        params: { ref: field === 'sourceOid' ? precondition.sourceRef : precondition.targetRef },
+      });
+      expect(await git.readRefs('gitthul')).toEqual(before);
+      expect(await git.readStatus('gitthul')).toEqual(status);
+      expect(await git.readUndoStack('gitthul')).toEqual(undo);
+    },
+  );
+
+  it('no cambia a una rama presente en otro worktree', async () => {
+    const before = await git.readRefs('gitthul');
+    const occupied = before.worktrees.find((worktree) => !worktree.isMain)!;
+    const source = 'refs/heads/dev';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      `refs/heads/${occupied.branch}`,
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'worktree.branchInUse',
+      params: { branch: occupied.branch, path: occupied.path },
+    });
+    expect(await git.readRefs('gitthul')).toEqual(before);
+    expect((await git.readUndoStack('gitthul')).undo).toEqual([]);
+  });
+
+  it('conserva un archivo no rastreado que estorba el checkout', async () => {
+    const saved = await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.createBranch('gitthul', 'colisión', { kind: 'commit', sha: saved.stashes[0]!.sha });
+    await git.applyStash('gitthul', 0);
+    const before = await git.readRefs('gitthul');
+    const status = await git.readStatus('gitthul');
+    const undo = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/dev';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/colisión',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'branch.checkoutBlocked',
+      params: { branch: 'colisión' },
+    });
+    expect(await git.readRefs('gitthul')).toEqual(before);
+    expect(await git.readStatus('gitthul')).toEqual(status);
+    expect(await git.readUndoStack('gitthul')).toEqual(undo);
+  });
+
+  it('conserva el checkout y el WIP cuando solo el merge encuentra la colisión', async () => {
+    const saved = await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.createBranch('gitthul', 'entrante', { kind: 'commit', sha: saved.stashes[0]!.sha });
+    await git.createBranch('gitthul', 'destino', { kind: 'branch', name: 'main' });
+    await git.applyStash('gitthul', 0);
+    const before = await git.readStatus('gitthul');
+    const undoBefore = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/entrante';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/destino',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'unknown',
+    });
+    expect((await git.readRefs('gitthul')).head).toMatchObject({
+      branch: 'destino',
+      sha: precondition.targetOid,
+    });
+    expect((await git.readRepository('gitthul')).operation).toEqual({ kind: 'none' });
+    expect((await git.readStatus('gitthul')).unstaged).toEqual(
+      expect.arrayContaining([...before.unstaged]),
+    );
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(undoBefore.undo.length + 1);
+    await git.undo('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+    expect(await git.readStatus('gitthul')).toEqual(before);
+  });
+
+  it('reconoce el destino que ya está activo en el worktree actual', async () => {
+    const id = 'gitthul-worktree';
+    const before = await git.readRefs(id);
+    const current = `refs/heads/${before.head.branch}`;
+    const { precondition } = await git.previewIntegration(id, 'merge', current, current);
+
+    await expect(
+      git.merge(id, current, { checkoutTarget: true, precondition }),
+    ).resolves.toMatchObject({ head: before.head.branch });
+    expect(await git.readRefs(id)).toEqual(before);
+    expect((await git.readUndoStack(id)).undo).toEqual([]);
+  });
+
+  it('se detiene en la restauración del auto-stash sin integrar la rama', async () => {
+    const initial = await git.readStatus('gitthul');
+    git = createMockGitPort({ latency: NO_LATENCY, autoStashConflicts: [initial.staged[0]!.path] });
+    const source = 'refs/heads/main';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/dev',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'checkout.restoreFailed',
+      params: { branch: 'dev', count: 1 },
+    });
+    expect((await git.readRefs('gitthul')).head).toMatchObject({
+      branch: 'dev',
+      sha: precondition.targetOid,
+    });
+    expect((await git.readStatus('gitthul')).recoveryOperation).toBe('autoStash');
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(1);
+    await git.undo('gitthul');
+    expect(await git.readStatus('gitthul')).toEqual(initial);
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+  });
+
+  it('conserva el conflicto de merge en la rama de destino y registra un deshacer', async () => {
+    await git.createStash('gitthul', 'Fixture', { includeUntracked: true });
+    await git.checkout('gitthul', { kind: 'branch', name: 'dev' });
+    const undo = await git.readUndoStack('gitthul');
+    const source = 'refs/heads/fix/push-rechazado';
+    const { precondition } = await git.previewIntegration(
+      'gitthul',
+      'merge',
+      source,
+      'refs/heads/main',
+    );
+
+    await expect(
+      git.merge('gitthul', source, { checkoutTarget: true, precondition }),
+    ).rejects.toMatchObject({
+      code: 'merge.conflict',
+      params: { source: 'fix/push-rechazado', target: 'main', count: 2 },
+    });
+    expect((await git.readRepository('gitthul')).operation).toMatchObject({
+      kind: 'merge',
+      target: 'main',
+    });
+    expect((await git.readStatus('gitthul')).conflicted).toHaveLength(2);
+    expect((await git.readUndoStack('gitthul')).undo).toHaveLength(undo.undo.length + 1);
+    await git.abortOperation('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('main');
+    expect((await git.readStatus('gitthul')).conflicted).toEqual([]);
+    await git.undo('gitthul');
+    await git.undo('gitthul');
+    expect((await git.readRefs('gitthul')).head.branch).toBe('dev');
+  });
+
+  it.each(['merge', 'rebase'] as const)(
+    'acepta refs completas para %s en el destino activo',
+    async (kind) => {
+      const source = 'refs/heads/dev';
+      const { precondition } = await git.previewIntegration(
+        'gitthul',
+        kind,
+        source,
+        'refs/heads/main',
+      );
+      await expect(git[kind]('gitthul', source, { precondition })).resolves.toMatchObject({
+        head: 'main',
+      });
+    },
+  );
+});
+
 describe('rebasar', () => {
   it('reescribe los commits propios encima de la base, sin dejar los viejos', async () => {
     const before = await git.readCommits('gitthul');
@@ -1744,6 +2148,127 @@ describe('rebasar', () => {
 });
 
 describe('cherry-pick y revertir', () => {
+  function pickFixture(conflict: boolean) {
+    const world = fixtureWorld.buildWorld();
+    const repo = world.repos.get('gitthul')!;
+    const template = repo.history.commits[0]!;
+    const added = (path: string): FileChange => ({
+      path,
+      change: 'added',
+      binary: false,
+      insertions: 2,
+      deletions: 0,
+    });
+    const image = { ...added('diagram.png'), binary: true };
+    const modifiedImage = { ...image, change: 'modified' as const };
+    const staged = [added('already-staged.txt')];
+    const unstaged = [{ ...added('local.txt'), change: 'untracked' as const }];
+    const status = { staged, unstaged, conflicted: [], clean: false };
+    const head = conflict ? 'ours' : 'base';
+    const commits = [
+      { ...template, sha: 'base', parents: [] },
+      { ...template, sha: 'ours', parents: ['base'] },
+      { ...template, sha: 'first', parents: ['base'] },
+      { ...template, sha: 'second', parents: ['first'] },
+      { ...template, sha: 'last', parents: ['second'] },
+    ];
+    vi.spyOn(fixtureWorld, 'buildWorld').mockReturnValue({
+      ...world,
+      repos: new Map(world.repos).set('gitthul', {
+        ...repo,
+        refs: { ...repo.refs, head: { ...repo.refs.head, sha: head } },
+        history: {
+          ...repo.history,
+          commits: [...commits].reverse(),
+          byShaLookup: new Map(commits.map((commit) => [commit.sha, commit])),
+          filesBySha: new Map([
+            ['base', [image]],
+            ['ours', [{ ...modifiedImage }]],
+            ['first', [added('first.txt')]],
+            ['second', [modifiedImage]],
+            ['last', [added('last.txt')]],
+          ]),
+        },
+        status,
+        staging: new Map(staged.map(({ path }) => [path, 'all'])),
+      }),
+    });
+    return { head, status };
+  }
+
+  it('acumula varios cherry-picks en staging sin mover HEAD y conserva el WIP previo', async () => {
+    const id = 'gitthul';
+    const { head, status } = pickFixture(false);
+
+    await git.cherryPick(id, ['first', 'second', 'last'], { noCommit: true });
+    expect((await git.readRefs(id)).head.sha).toBe(head);
+    expect((await git.readRepository(id)).operation.kind).toBe('none');
+    const applied = await git.readStatus(id);
+    expect(applied.staged.map(({ path }) => path)).toEqual([
+      'already-staged.txt',
+      'first.txt',
+      'diagram.png',
+      'last.txt',
+    ]);
+    expect(applied.unstaged).toEqual(status.unstaged);
+    const stagedDiff = await git.readDiff(id, { path: 'first.txt', source: { kind: 'index' } });
+    expect(stagedDiff.content.kind === 'text' && stagedDiff.content.hunks.length).toBeGreaterThan(
+      0,
+    );
+    await git.undo(id);
+    expect(await git.readStatus(id)).toEqual(status);
+    await git.redo(id);
+    expect(await git.readStatus(id)).toEqual(applied);
+  });
+
+  it.each([
+    ['continue', 0],
+    ['continue', 1],
+    ['abort', 1],
+    ['quit', 1],
+  ] as const)(
+    'resuelve el estado de un cherry-pick sin commit al elegir %s con %i pendientes',
+    async (action, pendingCommitCount) => {
+      const id = 'gitthul';
+      const { head, status } = pickFixture(true);
+      const selection = ['first', 'second', ...(pendingCommitCount ? ['last'] : [])];
+
+      await expect(git.cherryPick(id, selection, { noCommit: true })).rejects.toMatchObject({
+        code: 'cherryPick.conflict',
+        params: { sha: 'second', count: 1 },
+      });
+      expect((await git.readRepository(id)).operation).toMatchObject({
+        kind: 'cherryPick',
+        sha: 'second',
+        noCommit: true,
+        pendingCommitCount,
+      });
+      expect((await git.readStatus(id)).staged.map(({ path }) => path)).toEqual([
+        'already-staged.txt',
+        'first.txt',
+      ]);
+
+      if (action === 'abort') {
+        await git.abortOperation(id);
+        expect(await git.readStatus(id)).toEqual(status);
+      } else {
+        await git.markConflictResolved(id, 'diagram.png');
+        await (action === 'continue' ? git.continueOperation(id) : git.quitOperation(id));
+        const applied = await git.readStatus(id);
+        expect(applied.staged.map(({ path }) => path)).toEqual([
+          'already-staged.txt',
+          'first.txt',
+          'diagram.png',
+          ...(action === 'continue' && pendingCommitCount ? ['last.txt'] : []),
+        ]);
+        expect(applied.unstaged).toEqual(status.unstaged);
+        expect(applied.conflicted).toEqual([]);
+      }
+      expect((await git.readRepository(id)).operation.kind).toBe('none');
+      expect((await git.readRefs(id)).head.sha).toBe(head);
+    },
+  );
+
   it('rechaza una línea principal ausente o imposible antes de escribir', async () => {
     const commits = (await git.readCommits('gitthul', { limit: 200 })).commits;
     const merge = commits.find(isMerge);

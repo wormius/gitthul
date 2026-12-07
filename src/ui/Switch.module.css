@@ -58,3 +58,15 @@
   color: var(--text-primary);
   font-size: var(--text-md);
 }
+
+.wrapper:hover .input:not(:disabled) ~ .track {
+  border-color: var(--border-accent);
+}
+
+.wrapper:has(.input:disabled) {
+  cursor: not-allowed;
+}
+
+.input:disabled ~ .label {
+  color: var(--text-disabled);
+}

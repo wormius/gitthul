@@ -14,7 +14,12 @@ import { useWorkingStore, type ActionPreviewState } from './workingStore';
 interface ActionPreviewProps {
   state: ActionPreviewState;
   repoId: string;
-  onMerge: (source: string, target: string, precondition: IntegrationPrecondition) => void;
+  onMerge: (
+    source: string,
+    target: string,
+    precondition: IntegrationPrecondition,
+    checkoutTarget: boolean,
+  ) => void;
   onRebase: (source: string, target: string, precondition: IntegrationPrecondition) => void;
 }
 
@@ -39,20 +44,21 @@ export function ActionPreview({ state, repoId, onMerge, onRebase }: ActionPrevie
   const openCompare = useWorkingStore((s) => s.openCompare);
 
   const offer = integrationOffer(state.source, state.target);
+  const offersMerge = offer === 'merge-rebase-compare';
+  const checkoutTarget = offersMerge && state.target.name !== state.headBranch;
+  const offersRebase = offersMerge && !checkoutTarget;
+  const sourceRef =
+    state.source.ref ?? (checkoutTarget ? comparisonRef(state.source) : state.source.name);
+  const targetRef =
+    state.target.ref ?? (checkoutTarget ? comparisonRef(state.target) : state.target.name);
 
   const load = useCallback(
     async (query: GitQuery): Promise<IntegrationPreview | null> => {
       if (offer === null) return null;
 
-      return git.previewIntegration(
-        repoId,
-        state.kind,
-        state.source.name,
-        state.target.name,
-        query,
-      );
+      return git.previewIntegration(repoId, state.kind, sourceRef, targetRef, query);
     },
-    [git, repoId, state.kind, state.source.name, state.target.name, offer],
+    [git, repoId, state.kind, sourceRef, targetRef, offer],
   );
 
   const preview = useAsyncData(load);
@@ -63,8 +69,8 @@ export function ActionPreview({ state, repoId, onMerge, onRebase }: ActionPrevie
 
   const handleMerge = useCallback(() => {
     if (preview.status !== 'ready' || preview.data === null) return;
-    onMerge(state.source.name, state.target.name, preview.data.precondition);
-  }, [onMerge, state.source.name, state.target.name, preview]);
+    onMerge(state.source.name, state.target.name, preview.data.precondition, checkoutTarget);
+  }, [onMerge, state.source.name, state.target.name, preview, checkoutTarget]);
 
   const handleRebase = useCallback(() => {
     if (preview.status !== 'ready' || preview.data === null) return;
@@ -104,9 +110,8 @@ export function ActionPreview({ state, repoId, onMerge, onRebase }: ActionPrevie
   }
 
   const loaded = preview.status === 'ready' ? preview.data : null;
-  const isFullOffer = offer === 'merge-rebase-compare' && state.target.name === state.headBranch;
   const canWriteIntegration = git.integrationWritesAvailable && loaded !== null;
-  const title = isFullOffer
+  const title = offersMerge
     ? t(`working.actionPreview.title.${state.kind}`, {
         source: state.source.name,
         target: state.target.name,
@@ -143,26 +148,28 @@ export function ActionPreview({ state, repoId, onMerge, onRebase }: ActionPrevie
           </div>
         )}
 
-        {isFullOffer && !git.integrationWritesAvailable && (
+        {offersMerge && !git.integrationWritesAvailable && (
           <p className={styles.loading}>{t('working.actionPreview.writesUnavailable')}</p>
         )}
 
         <div className={styles.buttons}>
-          {isFullOffer && (
-            <>
-              <Button variant="primary" onClick={handleMerge} disabled={!canWriteIntegration}>
-                {t('working.actionPreview.merge', {
-                  source: state.source.name,
-                  target: state.target.name,
-                })}
-              </Button>
-              <Button onClick={handleRebase} disabled={!canWriteIntegration}>
-                {t('working.actionPreview.rebase', {
-                  source: state.source.name,
-                  target: state.target.name,
-                })}
-              </Button>
-            </>
+          {offersMerge && (
+            <Button variant="primary" onClick={handleMerge} disabled={!canWriteIntegration}>
+              {checkoutTarget
+                ? t('working.actionPreview.switchAndMerge', { target: state.target.name })
+                : t('working.actionPreview.merge', {
+                    source: state.source.name,
+                    target: state.target.name,
+                  })}
+            </Button>
+          )}
+          {offersRebase && (
+            <Button onClick={handleRebase} disabled={!canWriteIntegration}>
+              {t('working.actionPreview.rebase', {
+                source: state.source.name,
+                target: state.target.name,
+              })}
+            </Button>
           )}
           <Button onClick={handleCompare} autoFocus>
             {t('working.actionPreview.compare')}

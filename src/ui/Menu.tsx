@@ -72,6 +72,7 @@ export function Menu({
   const descriptionId = useId();
   const isBranch = Boolean(onCloseBranch);
 
+  const [ready, setReady] = useState(false);
   const [activeIndex, setActiveIndex] = useState(() => firstIndex(items));
   // El submenú guarda también su anclaje: se coloca durante el render, y en ese
   // momento las refs de los ítems todavía no se pueden leer.
@@ -90,8 +91,10 @@ export function Menu({
   }, []);
 
   useEffect(() => {
-    itemRefs.current[activeIndex]?.focus();
-  }, [activeIndex]);
+    // La primera medición ocurre con visibility:hidden: el navegador rechaza
+    // ese foco. Esperar la capa visible también cubre los submenús.
+    if (ready) itemRefs.current[activeIndex]?.focus();
+  }, [activeIndex, ready]);
 
   // Solo la raíz vigila el exterior: los submenús se cierran con ella.
   useOutsidePointer(
@@ -179,6 +182,7 @@ export function Menu({
       align={align}
       matchAnchorWidth={matchAnchorWidth}
       panelRef={panelRef}
+      onReady={() => setReady(true)}
       className={styles.layer}
       onPointerDown={(event) => {
         event.stopPropagation();

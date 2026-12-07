@@ -20,20 +20,22 @@ import { useWorkingStore } from './workingStore';
 vi.mock('@app/PortsContext', () => {
   const git = {
     integrationWritesAvailable: true,
-    previewIntegration: vi.fn().mockResolvedValue({
-      kind: 'merge',
-      source: 'feature',
-      target: 'main',
-      commits: [{ sha: 'abc', summary: 'uno' }],
-      fastForward: false,
-      conflicts: null,
-      precondition: {
-        sourceRef: 'feature',
-        targetRef: 'main',
-        sourceOid: 'a'.repeat(40),
-        targetOid: 'b'.repeat(40),
-      },
-    }),
+    previewIntegration: vi.fn((_id: string, kind: string, source: string, target: string) =>
+      Promise.resolve({
+        kind,
+        source,
+        target,
+        commits: [{ sha: 'abc', summary: 'uno' }],
+        fastForward: false,
+        conflicts: null,
+        precondition: {
+          sourceRef: source,
+          targetRef: target,
+          sourceOid: 'a'.repeat(40),
+          targetOid: 'b'.repeat(40),
+        },
+      }),
+    ),
   };
   return { usePorts: () => ({ git }) };
 });
@@ -81,12 +83,17 @@ describe('ActionPreview', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Hacer merge/ })).toBeEnabled());
     expect(screen.getByRole('button', { name: /Hacer rebase/ })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: /Hacer merge/ }));
-    expect(onMerge).toHaveBeenCalledWith('feature', 'main', {
-      sourceRef: 'feature',
-      targetRef: 'main',
-      sourceOid: 'a'.repeat(40),
-      targetOid: 'b'.repeat(40),
-    });
+    expect(onMerge).toHaveBeenCalledWith(
+      'feature',
+      'main',
+      {
+        sourceRef: 'feature',
+        targetRef: 'main',
+        sourceOid: 'a'.repeat(40),
+        targetOid: 'b'.repeat(40),
+      },
+      false,
+    );
     expect(screen.getByText('Comparar')).toBeInTheDocument();
     expect(screen.getByText('Cancelar')).toBeInTheDocument();
   });
@@ -108,7 +115,7 @@ describe('ActionPreview', () => {
     expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
   });
 
-  it('un destino que no es HEAD solo ofrece comparar aunque ambas refs sean ramas', () => {
+  it('un destino remoto solo ofrece comparar', () => {
     render(
       <ActionPreview
         state={nonHeadTargetState}
@@ -122,6 +129,42 @@ describe('ActionPreview', () => {
     expect(screen.queryByRole('button', { name: /Hacer merge/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Hacer rebase/ })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Comparar' })).toBeInTheDocument();
+  });
+
+  it('confirma el cambio a una rama local inactiva con las refs exactas y conserva la dirección', async () => {
+    const onMerge = vi.fn();
+    render(
+      <ActionPreview
+        state={{
+          ...nonHeadTargetState,
+          source: { kind: 'branch', name: 'origin/dev', ref: 'refs/remotes/origin/dev' },
+          target: { kind: 'branch', name: 'destino', ref: 'refs/heads/destino' },
+        }}
+        repoId="repo-1"
+        onMerge={onMerge}
+        onRebase={vi.fn()}
+      />,
+      { wrapper },
+    );
+
+    expect(screen.getByRole('dialog', { name: 'Merge de origin/dev en destino' })).toBeVisible();
+    const confirm = screen.getByRole('button', { name: 'Cambiar a destino y hacer merge' });
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Hacer rebase/ })).not.toBeInTheDocument();
+    expect(onMerge).not.toHaveBeenCalled();
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(onMerge).toHaveBeenCalledExactlyOnceWith(
+      'origin/dev',
+      'destino',
+      {
+        sourceRef: 'refs/remotes/origin/dev',
+        targetRef: 'refs/heads/destino',
+        sourceOid: 'a'.repeat(40),
+        targetOid: 'b'.repeat(40),
+      },
+      true,
+    );
   });
 
   it('conserva rebase como operación solicitada en el título', () => {

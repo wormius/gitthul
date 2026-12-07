@@ -21,6 +21,7 @@ import { graphEdgePadding } from './graphPaint';
 import { type GraphColumn } from './CommitGraph';
 import { buildCommitRows, type CommitTableRow } from './commits';
 import { CommitRow, type RowMenu } from './CommitRow';
+import rowStyles from './CommitRow.module.css';
 import styles from './CommitTable.module.css';
 import {
   commitMenu,
@@ -40,7 +41,7 @@ import {
   resolveGraphMetrics,
   resolveGraphPalette,
 } from './graphPaint';
-import { integrationOffer, type DragRef } from './integration';
+import { canDropReference, type DragRef } from './integration';
 import { refLabelsAt, type RefLabelItem } from './refs';
 import { commitRowHeight } from './rowHeight';
 import { useCommitPages } from './useCommitPages';
@@ -232,7 +233,7 @@ export function CommitTable({
     (source: DragRef, target: DragRef) => {
       const headBranch = refs.head.branch;
 
-      if (headBranch === null || integrationOffer(source, target) === null) return;
+      if (!canDropReference(source, target, headBranch)) return;
 
       openActionPreview({ kind: 'merge', source, target, headBranch });
     },
@@ -259,7 +260,9 @@ export function CommitTable({
   );
 
   const graphHeaderRef = useRef<HTMLSpanElement>(null);
+  const shaMeasureRef = useRef<HTMLElement>(null);
   const [graphMinimum, setGraphMinimum] = useState(64);
+  const [shaMinimum, setShaMinimum] = useState(62);
   const graphLabel = t('working.commitTable.column.graph');
   const graphHeaderVisible = pages.state.status === 'ready' && rows.length > 0;
   useLayoutEffect(() => {
@@ -277,13 +280,20 @@ export function CommitTable({
             1,
         ),
       );
+      // El código usa su propia familia y tamaño. Medir siete caracteres con
+      // el CSS de las filas mantiene el hash completo incluso a 24px, sin
+      // estimar cuánto ocupa una fuente ni sobrescribir anchos guardados.
+      const sha = shaMeasureRef.current;
+      const shaWidth = sha?.getBoundingClientRect().width ?? 0;
+      if (shaWidth > 0) setShaMinimum(Math.ceil(shaWidth) + 1);
     };
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(label);
+    if (shaMeasureRef.current) observer?.observe(shaMeasureRef.current);
     void document.fonts?.ready.then(measure);
     return () => observer?.disconnect();
-  }, [graphLabel, graphHeaderVisible, settings.density]);
+  }, [graphLabel, graphHeaderVisible, settings.density, settings.codeFont, settings.codeFontSize]);
 
   const columns = useMemo<readonly DataGridColumn[]>(() => {
     const refsLabel = t('working.commitTable.column.refs');
@@ -313,12 +323,26 @@ export function CommitTable({
         hideable: false,
         contentWidth: graphWidth,
       },
-      { key: 'subject', header: subjectLabel, name: subjectLabel, width: 320, grow: true },
-      { key: 'author', header: authorLabel, name: authorLabel, width: 110, minWidth: 70 },
-      { key: 'date', header: dateLabel, name: dateLabel, width: 150, minWidth: 130 },
-      { key: 'sha', header: shaLabel, name: shaLabel, width: 90, minWidth: 70, align: 'end' },
+      {
+        key: 'subject',
+        header: subjectLabel,
+        name: subjectLabel,
+        width: 320,
+        minWidth: 200,
+        grow: true,
+      },
+      { key: 'author', header: authorLabel, name: authorLabel, width: 100, minWidth: 64 },
+      { key: 'date', header: dateLabel, name: dateLabel, width: 104, minWidth: 88 },
+      {
+        key: 'sha',
+        header: shaLabel,
+        name: shaLabel,
+        width: 76,
+        minWidth: shaMinimum,
+        align: 'end',
+      },
     ];
-  }, [graphColumnWidth, graphWidth, graphMinimum, t]);
+  }, [graphColumnWidth, graphWidth, graphMinimum, shaMinimum, t]);
 
   const dateFormat = useMemo(
     () =>
@@ -329,6 +353,12 @@ export function CommitTable({
         hour: '2-digit',
         minute: '2-digit',
       }),
+    [locale],
+  );
+  // Keep the year in the compact column; exact author/commit timestamps remain
+  // available on the row and in the details panel.
+  const displayDateFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: 'short' }),
     [locale],
   );
 
@@ -553,12 +583,21 @@ export function CommitTable({
         buttonRef.current = event.button;
       }}
     >
+      <code
+        ref={shaMeasureRef}
+        className={`${rowStyles.sha} ${styles.shaMeasure}`}
+        aria-hidden="true"
+      >
+        0000000
+      </code>
       <DataGrid
         columns={columns}
         label={label}
         rowCount={rows.length}
         storageId="working.commits"
+        preserveMinimumWidths
         columnsMenuLabel={t('working.commitTable.columnsMenu')}
+        headerMenu={{ label: t('working.commitTable.configure') }}
         columnsGroupLabel={t('working.menu.header.columns')}
         menuExtras={headerExtras}
         resetWidthsLabel={t('working.menu.header.resetWidths')}
@@ -587,6 +626,7 @@ export function CommitTable({
               index={context.index}
               selected={context.selected}
               dateFormat={dateFormat}
+              displayDateFormat={displayDateFormat}
               graph={graph}
               labels={
                 row.kind === 'commit' ? (labelsBySha.get(row.commit.sha) ?? NO_LABELS) : NO_LABELS

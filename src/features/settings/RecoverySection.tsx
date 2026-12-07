@@ -788,6 +788,7 @@ export function RecoverySection() {
           title={t('settings.storage.cleanupTitle')}
           description={t('settings.storage.cleanupDescription')}
           confirmLabel={t('settings.storage.confirmCleanup')}
+          confirmVariant="danger"
           onCancel={() => setCleanupConfirm(false)}
           onConfirm={() => {
             void run('cache', async () => {
@@ -810,6 +811,7 @@ export function RecoverySection() {
             date: new Date(restoreConfirm.point.createdAt).toLocaleString(locale),
           })}
           confirmLabel={t('settings.backup.confirmRestore')}
+          confirmVariant="primary"
           onCancel={() => setRestoreConfirm(null)}
           onConfirm={() => {
             if (busyGuard.current || loading) return;
@@ -836,6 +838,7 @@ export function RecoverySection() {
           title={t('settings.backup.pruneTitle')}
           description={t('settings.backup.pruneDescription', { count: pruneCount })}
           confirmLabel={t('settings.backup.confirmPrune')}
+          confirmVariant="danger"
           onCancel={() => setPruneConfirm(false)}
           onConfirm={pruneBackups}
         >
@@ -852,6 +855,7 @@ export function RecoverySection() {
             date: new Date(deleteConfirm.point.createdAt).toLocaleString(locale),
           })}
           confirmLabel={t('settings.backup.confirmDelete')}
+          confirmVariant="danger"
           onCancel={() => setDeleteConfirm(null)}
           onConfirm={deletePoint}
         >
@@ -876,6 +880,9 @@ export function RecoverySection() {
               ? 'settings.backup.confirmLimit'
               : 'settings.backup.reviewLimit',
           )}
+          confirmVariant={
+            limitReview.plan?.feasible && limitReview.plan.deleteCount > 0 ? 'danger' : 'primary'
+          }
           onCancel={() => {
             setLimitReview(null);
             setLimitResetVersion((version) => version + 1);

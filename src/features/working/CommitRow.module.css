@@ -16,6 +16,13 @@
   white-space: nowrap;
 }
 
+.metadata {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sha {
   font-family: var(--font-family-code);
   font-size: var(--code-size-sm);
@@ -31,5 +38,5 @@
 /* El conector flexible termina en el borde exacto donde empieza el canvas. */
 .refsCell {
   gap: 0;
-  padding-right: 0;
+  padding-inline: 0;
 }

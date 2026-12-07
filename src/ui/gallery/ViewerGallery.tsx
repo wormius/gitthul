@@ -69,12 +69,12 @@ const SAMPLE_BYTES = new TextEncoder().encode(SAMPLE);
 const ROW_COUNT = 600;
 
 const SCROLL_MARKERS: readonly ScrollMarker[] = [
-  { id: 'h1', from: 12, to: 31, tone: 'added', label: 'Añadidas 12–31' },
-  { id: 'h2', from: 94, to: 96, tone: 'removed', label: 'Quitadas 94–96' },
-  { id: 'h3', from: 210, to: 268, tone: 'changed', label: 'Cambiadas 210–268' },
-  { id: 'h4', from: 377, tone: 'conflict', label: 'Conflicto en 377' },
-  { id: 'h5', from: 401, to: 404, tone: 'added', label: 'Añadidas 401–404' },
-  { id: 'h6', from: 588, to: 599, tone: 'neutral', label: 'Sin cambios 588–599' },
+  { id: 'h1', from: 12, to: 31, tone: 'added' },
+  { id: 'h2', from: 94, to: 96, tone: 'removed' },
+  { id: 'h3', from: 210, to: 268, tone: 'changed' },
+  { id: 'h4', from: 377, tone: 'conflict' },
+  { id: 'h5', from: 401, to: 404, tone: 'added' },
+  { id: 'h6', from: 588, to: 599, tone: 'neutral' },
 ];
 
 const ROWS = Array.from({ length: ROW_COUNT }, (_, index) => index + 1);
@@ -142,7 +142,6 @@ function CodeSurfaceDemo() {
 function MarkerScrollbarDemo() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ from: 0, to: 1 });
-  const [last, setLast] = useState<string | null>(null);
 
   // La ventana se mide también al montar: si esperara al primer scroll, el
   // pulgar arrancaría del tamaño de una marca y no del de la ventana.
@@ -162,7 +161,7 @@ function MarkerScrollbarDemo() {
     <div className={styles.column}>
       <h3 className={styles.columnTitle}>
         MarkerScrollbar
-        <span className={styles.hint}>seiscientas filas, seis marcas, cero desplazamiento</span>
+        <span className={styles.hint}>seiscientas filas con marcas de cambios</span>
       </h3>
 
       <div className={styles.scrollHost}>
@@ -186,20 +185,12 @@ function MarkerScrollbarDemo() {
           label="Cambios del archivo"
           total={ROW_COUNT}
           viewport={viewport}
-          onSelect={(marker) => {
-            setLast(`Se pulsó «${marker.label ?? marker.id}»`);
-            scrollToRow(marker.from);
-          }}
-          onSeek={(position) => {
-            setLast(`Se saltó a la fila ${String(Math.round(position))}`);
-            scrollToRow(position);
-          }}
+          onSeek={scrollToRow}
         />
       </div>
 
-      {/* Siempre en pantalla: si naciera al pulsar, empujaría lo de abajo. */}
-      <p className={styles.caption} data-empty={last === null ? '' : undefined}>
-        {last ?? 'Pulsa una marca para ir a ella, o la pista para saltar'}
+      <p className={styles.caption}>
+        Arrastra el pulgar o pulsa la pista para desplazarte. Los colores señalan los cambios.
       </p>
     </div>
   );
