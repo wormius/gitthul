@@ -4751,8 +4751,43 @@ mod checkout_tests {
 
     #[test]
     fn remote_checkout_with_incomplete_autostash_restores_the_original_state() {
+        const CHILD_ENV: &str = "GITTHUL_TEST_CHECKOUT_AUTOSTASH_ATTRIBUTES";
+        const TEST_NAME: &str = "git::checkout_tests::remote_checkout_with_incomplete_autostash_restores_the_original_state";
+        let Some(isolated_attributes) = std::env::var_os(CHILD_ENV) else {
+            // Global and system attributes can normalize the legacy blob even
+            // with core.autocrlf=false. Isolate this fixture without changing
+            // the environment shared by other tests in this process.
+            let directory = tempfile::tempdir().unwrap();
+            let attributes = directory.path().join("attributes");
+            let global = directory.path().join("gitconfig");
+            fs::write(&attributes, b"").unwrap();
+            fs::write(&global, b"").unwrap();
+            let mut child = crate::process::command(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os()
+                .filter(|(name, _)| name.to_string_lossy().starts_with("GIT_CONFIG"))
+            {
+                child.env_remove(name);
+            }
+            let output = child
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_ENV, &attributes)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .env("GIT_ATTR_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+        let isolated_attributes = std::path::PathBuf::from(isolated_attributes);
+        assert!(fs::read(&isolated_attributes).unwrap().is_empty());
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path();
+        assert!(!isolated_attributes.starts_with(path));
         let git = |args: &[&str]| {
             let output = Command::new("git")
                 .args(args)
@@ -4768,6 +4803,12 @@ mod checkout_tests {
             String::from_utf8(output.stdout).unwrap()
         };
         git(&["init", "-q", "--template=", "--initial-branch=main"]);
+        // An explicit empty file also bypasses the default XDG attributes.
+        git(&[
+            "config",
+            "core.attributesFile",
+            isolated_attributes.to_str().unwrap(),
+        ]);
         git(&["config", "user.name", "Fixture"]);
         git(&["config", "user.email", "fixture@example.invalid"]);
         git(&["config", "core.autocrlf", "false"]);
@@ -4781,12 +4822,17 @@ mod checkout_tests {
         fs::write(&wip, b"base\n").unwrap();
         git(&["add", "--", "legacy.txt", "wip.md"]);
         git(&["commit", "-qm", "base"]);
+        assert_eq!(
+            git(&["show", "HEAD:legacy.txt"]).as_bytes(),
+            b"legacy\r\nmixed\n"
+        );
         git(&["branch", "topic"]);
         git(&["switch", "-qc", "incoming"]);
         fs::write(&legacy, b"remote\r\nchange\n").unwrap();
         git(&["commit", "-qam", "remote change"]);
         git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
         git(&["switch", "-q", "main"]);
+        assert_eq!(fs::read(&legacy).unwrap(), b"legacy\r\nmixed\n");
         fs::write(&wip, b"previous stash\n").unwrap();
         git(&["stash", "push", "-qm", "previous stash"]);
         fs::write(&wip, b"staged\n").unwrap();
